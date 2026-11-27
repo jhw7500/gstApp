@@ -44,6 +44,17 @@ static void destroy_compressor(CaptureData *info) {
     }
 }
 
+// cap.subsampling(444/422/420)을 TurboJPEG 상수로 바꾼다. check_arg() 가 값을 걸러 주고,
+// 그 밖의 값은 기본값과 같은 4:2:0 으로 둔다 (#153).
+static int capture_subsampling_to_tjsamp(gint subsampling)
+{
+    switch (subsampling) {
+    case 444: return TJSAMP_444;
+    case 422: return TJSAMP_422;
+    default:  return TJSAMP_420;
+    }
+}
+
 unsigned char *compress_frame_to_jpeg(GstSample *sample, long *jpeg_size, CaptureData *info) {
     GstBuffer *buffer = gst_sample_get_buffer(sample);
     GstCaps *caps = gst_sample_get_caps(sample);
@@ -75,7 +86,7 @@ unsigned char *compress_frame_to_jpeg(GstSample *sample, long *jpeg_size, Captur
     unsigned char *jpeg_buf = NULL;
     int pixel_format = TJPF_RGBX;
     int jpeg_quality = info->quality; // 1~100
-    int subsamp = TJSAMP_444; // No chroma subsampling
+    int subsamp = info->subsamp; // TJSAMP_444 / TJSAMP_422 / TJSAMP_420
 
     //__LOG(LOG_NOTICE, "[%s][%s:%d] tjCompress2", CAP_LOG_KEY, _FILE_, __LINE__);
     int ret = tjCompress2(
@@ -759,6 +770,7 @@ CaptureBin::CaptureBin()
     captureData.mode = 0;
     captureData.debug = FALSE;
     captureData.tjCompressor = NULL;
+    captureData.subsamp = TJSAMP_420;
     captureData.enc_type = CAP_ENC_TURBO;
 
     // Initialize async queue and worker thread
@@ -1361,6 +1373,7 @@ gboolean CaptureBin::init(guint8 ch)
     captureData.ch = ch;
     captureData.fps = cmdArg.fps[STREAM_CAP][captureData.ch];
     captureData.quality = cmdArg.cap.quality;
+    captureData.subsamp = capture_subsampling_to_tjsamp(cmdArg.cap.subsampling);
 
     // Determine encoder type before element creation
     captureData.enc_type = CAP_ENC_JPEG;

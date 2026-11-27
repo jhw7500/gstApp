@@ -130,6 +130,8 @@
 #define DEFAULT_CAPTURE_QUALITY 85
 #define DEFAULT_CAPTURE_QUEUE_SIZE 30
 #define DEFAULT_CAPTURE_INSTANT 0
+/* turbo 캡처의 색차 샘플링: 444, 422, 420 (#153) */
+#define DEFAULT_CAPTURE_SUBSAMPLING 420
 // [instant-snapshot] cap.instant modes
 #define CAP_INSTANT_OFF   0   // no probe; behavior identical to before the feature
 #define CAP_INSTANT_REF   1   // ref-hold: ~0 idle CPU, pins one shared G2D pool buffer

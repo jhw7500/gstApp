@@ -64,6 +64,7 @@ typedef struct _CaptureData
     gchar *filePath; 
     const gchar *extention;
     gint quality;
+    gint subsamp;   // turbo: TJSAMP_* (cap.subsampling 444/422/420 에서 변환, #153)
     // Async capture support
     GAsyncQueue *task_queue;
     GThread *worker_thread;
