@@ -78,6 +78,16 @@ unsigned char *compress_frame_to_jpeg(GstSample *sample, long *jpeg_size, Captur
         return NULL;
     }
 
+    // #152: 선언된 캡스와 실제 버퍼가 어긋나면 tjCompress2 가 버퍼 밖을 읽는다.
+    // RGBx 한 장(width*4*height)보다 작은 버퍼는 압축하지 않는다.
+    if (map.size < (gsize)width * 4 * (gsize)height) {
+        __LOG(LOG_ERR, "[%s][%s:%d] ch%d buffer too small for RGBx %dx%d: %zu < %zu",
+              CAP_LOG_KEY, _FILE_, __LINE__, info->ch, width, height, (size_t)map.size,
+              (size_t)width * 4 * (size_t)height);
+        gst_buffer_unmap(buffer, &map);
+        return NULL;
+    }
+
     if (!init_compressor(info)) {
         gst_buffer_unmap(buffer, &map);
         return NULL;
@@ -433,6 +443,27 @@ static void eos_callback(GstAppSink *appsink, gpointer user_data)
     is_interrupted = TRUE;
 }
 
+// #152: 한 묶음에서 한 채널만 켠 구성(비-crop)은 영상 경로가 화소 형식을 고정하지 않는다
+// (videoBin 의 비-crop 캡스에는 format 이 없고 변환 요소도 없다). 그래서 appsrc 가 선언할
+// 캡스를 실제로 들어온 스트림에서 가져온다. framerate 만 캡처 fps 로 둔다 - 뒤의
+// capsfilter 가 그 값을 요구한다. crop 구성은 init 에서 정한 캡스를 그대로 쓴다.
+// 첫 버퍼를 appsrc 에 넣기 전에 한 번만 한다(init 이 다시 불리면 다시 한다).
+static void capture_sync_src_caps(CaptureData *cd, GstCaps *real)
+{
+    if (!cd || cd->crop_en || !cd->appsrc || !real) return;
+    if (g_atomic_int_get(&cd->src_caps_set)) return;
+
+    GstCaps *caps = gst_caps_copy(real);
+    gst_caps_set_simple(caps, "framerate", GST_TYPE_FRACTION, cd->fps, 1, NULL);
+    gst_app_src_set_caps(GST_APP_SRC(cd->appsrc), caps);
+    gchar *desc = gst_caps_to_string(caps);
+    __LOG(LOG_NOTICE, "[%s][%s:%d] ch%d capture src caps follow the stream: %s",
+          CAP_LOG_KEY, _FILE_, __LINE__, cd->ch, desc ? desc : "(null)");
+    g_free(desc);
+    gst_caps_unref(caps);
+    g_atomic_int_set(&cd->src_caps_set, 1);
+}
+
 static GstFlowReturn on_new_sample_from_sink(GstElement *sink, gpointer userData)
 {
     GstSample *sample;
@@ -456,6 +487,9 @@ static GstFlowReturn on_new_sample_from_sink(GstElement *sink, gpointer userData
         return GST_FLOW_ERROR;
     }
     
+    // #152: 버퍼링 분기를 포함해 어느 경로로든 appsrc 에 넣기 전에 캡스를 맞춘다.
+    capture_sync_src_caps(info, gst_sample_get_caps(sample));
+
     // Buffered capture mode for PNG:
     // - Collect buffers first at a fixed PTS cadence (1/fps)
     // - Then feed them to appsrc later (encode/write can be slow without affecting PTS spacing)
@@ -771,6 +805,8 @@ CaptureBin::CaptureBin()
     captureData.debug = FALSE;
     captureData.tjCompressor = NULL;
     captureData.subsamp = TJSAMP_420;
+    captureData.crop_en = FALSE;
+    captureData.src_caps_set = 0;
     captureData.enc_type = CAP_ENC_TURBO;
 
     // Initialize async queue and worker thread
@@ -901,9 +937,17 @@ static inline gboolean cap_instant_enabled(void)
 // strategy is selected by cmdArg.cap.instant (see the two modes in the body).
 static GstPadProbeReturn capture_latest_probe(GstPad *pad, GstPadProbeInfo *info, gpointer user_data)
 {
-    (void)pad;
     CaptureData *cd = (CaptureData *)user_data;
     GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
+    // #152: 보관한 프레임을 inject_last_src_buffer() 가 appsrc 에 바로 넣으므로, 그 전에
+    // 비-crop 구성의 appsrc 캡스를 이 pad 의 실제 캡스로 맞춘다(맞춘 뒤에는 비용이 없다).
+    if (buf && cd && !cd->crop_en && !g_atomic_int_get(&cd->src_caps_set)) {
+        GstCaps *cur = gst_pad_get_current_caps(pad);
+        if (cur) {
+            capture_sync_src_caps(cd, cur);
+            gst_caps_unref(cur);
+        }
+    }
     if (buf && cd && cd->last_src_mutex) {
         // Two ways to keep the latest frame ready. NOTE: this probe sits UPSTREAM of the
         // valve drop, so it fires on EVERY source frame the whole time the feature is
@@ -952,6 +996,12 @@ static gboolean inject_last_src_buffer(CaptureData *cd)
         return FALSE; // no frame seen yet; caller falls back to the valve path
     }
     if (!cd->appsrc) {
+        gst_buffer_unref(inject);
+        return FALSE;
+    }
+    // #152: 비-crop 구성에서 appsrc 캡스가 아직 정해지지 않았으면 넣지 않는다.
+    // 호출자는 valve 경로로 넘어가고, 그 경로의 첫 샘플이 캡스를 맞춘다.
+    if (!cd->crop_en && !g_atomic_int_get(&cd->src_caps_set)) {
         gst_buffer_unref(inject);
         return FALSE;
     }
@@ -1372,6 +1422,8 @@ gboolean CaptureBin::init(guint8 ch)
     gboolean crop_en = cmdArg.crop_en[ch/2];
     captureData.ch = ch;
     captureData.fps = cmdArg.fps[STREAM_CAP][captureData.ch];
+    captureData.crop_en = crop_en;
+    g_atomic_int_set(&captureData.src_caps_set, 0);   // init 이 다시 불리면 새 appsrc 에 다시 맞춘다 (#152)
     captureData.quality = cmdArg.cap.quality;
     captureData.subsamp = capture_subsampling_to_tjsamp(cmdArg.cap.subsampling);
 
@@ -1568,7 +1620,8 @@ gboolean CaptureBin::init(guint8 ch)
             g_object_set(be.capsfilter, "caps", caps, NULL);
             gst_caps_unref(caps);
             if(crop_en) ret = gst_element_link_many(be.appsrc, be.crop, be.imx_convert, be.capsfilter, be.queue2, be.appsink, NULL);
-            else ret = gst_element_link_many(be.appsrc, be.capsfilter, be.queue2, be.appsink, NULL);
+            // #152: 비-crop 은 카메라 형식 그대로 들어오므로 여기서 RGBx 로 바꾼다.
+            else ret = gst_element_link_many(be.appsrc, be.imx_convert, be.capsfilter, be.queue2, be.appsink, NULL);
             break;
         case CAP_ENC_RAW:
             caps = gst_caps_new_simple("video/x-raw",
@@ -1616,14 +1669,8 @@ gboolean CaptureBin::init(guint8 ch)
     }
     else
     {
-        srccaps = gst_caps_new_simple("video/x-raw",
-                                    "format", G_TYPE_STRING, "RGBx",
-                                    "width", G_TYPE_INT, cmdArg.width*(crop_en+1),
-                                    "height", G_TYPE_INT, cmdArg.height,
-                                    "framerate", GST_TYPE_FRACTION, captureData.fps, 1,
-                                    NULL);
-        g_object_set(be.appsrc, "caps", srccaps, NULL);
-        gst_caps_unref(srccaps);
+        // #152: 비-crop 은 여기서 캡스를 정하지 않는다. 영상 경로가 형식을 고정하지 않으므로
+        // 첫 버퍼를 넣기 전에 capture_sync_src_caps() 가 실제 스트림 캡스로 정한다.
     }
 #endif
 
