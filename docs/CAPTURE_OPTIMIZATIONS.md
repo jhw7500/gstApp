@@ -155,6 +155,39 @@ identical to before). Set via JSON `.VHL_CAM.capture.instant` or CLI `--capinsta
 
 ---
 
+## 5. Chroma Subsampling (`--capsubsamp` / JSON `subsampling`)
+
+### Problem
+The turbo encoder always compressed with 4:4:4 (`TJSAMP_444`). The camera delivers YUV 4:2:2, so 4:4:4 stores chroma detail the source never had and spends CPU on it. With four channels at 1920x1080 15fps the board saturated and could not keep up with the request rate.
+
+### Solution
+`VHL_CAM.capture.subsampling` (JSON integer) or `--capsubsamp` selects `444`, `422` or `420`.
+
+- **The default is `420`.** Before issue #153 the value was fixed at 4:4:4. Set `444` to keep the previous output.
+- Any other value logs a warning and falls back to the default.
+- Like the other capture keys, the JSON value is read only when `capture.enable` is true.
+- It applies to the turbo encoder only.
+
+### Measured (2026-11-27, one board)
+Capture mode (record and RTSP off), 1920x1080 15fps per channel, quality 85, every frame captured for 30 s, CPU sampled over 20 s, one run per row. Measured with a test build that selected the subsampling by environment variable; the compression call is the same.
+
+| Config | gstApp CPU (one core = 100%) | Whole board (4 cores) | Compress thread per channel | Files per second |
+|---|---|---|---|---|
+| 2ch 4:4:4 | 196% | 53.7% | 85% | 30.0 |
+| 2ch 4:2:2 | 159% | 44.4% | 63% | 30.0 |
+| 2ch 4:2:0 | 138% | 38.3% | 51% | 30.0 |
+| 4ch 4:4:4 | 378% | 99.9% | 78-82% | 57.6 |
+| 4ch 4:2:2 | 304% | 80.8% | 59-62% | 60.3 |
+| 4ch 4:2:0 | 263% | 70.6% | 48-51% | 60.2 |
+
+Image quality on two camera frames, compared with the source RGBx frame: luma PSNR was 42.5 dB for all three, chroma (Cb) PSNR was 49.4 / 48.2 / 47.6 dB. Files are 17-19% smaller at 4:2:0 than at 4:4:4.
+
+### Changes
+- `parser.h`: `DEFAULT_CAPTURE_SUBSAMPLING`
+- `parser.cpp`: JSON key, `--capsubsamp`, value check in `check_arg()`
+- `captureBin.cpp`: `compress_frame_to_jpeg()` uses the configured value
+- `test/test_parser_config.cpp`: default, accepted values, rejected values, JSON read
+
 ## Testing Checklist
 
 ### 1. Valve Element Test

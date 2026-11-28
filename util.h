@@ -154,6 +154,7 @@ typedef struct {
     const gchar *path;
     const gchar *encoder;
     gint instant;        // [instant-snapshot] 0=off, 1=ref-hold (light), 2=deep-copy (safe); default 0
+    gint subsampling;    // turbo chroma subsampling: 444, 422 or 420; default 420 (#153)
 } CaptureConfig;
 
 typedef struct _CmdArg

@@ -390,6 +390,7 @@ void ParserClass::init_arg(gchar *argv) {
   arg.cap.quality = DEFAULT_CAPTURE_QUALITY;
   arg.cap.queue_size = DEFAULT_CAPTURE_QUEUE_SIZE;
   arg.cap.instant = DEFAULT_CAPTURE_INSTANT;
+  arg.cap.subsampling = DEFAULT_CAPTURE_SUBSAMPLING;
   arg.tcp_en = FALSE;
   arg.tcp_port = DEFAULT_TCP_PORT;
 
@@ -606,6 +607,7 @@ gint ParserClass::json_parser(const gchar *path, const gchar *header) {
       json_get_int(sobj, "queue_size", &arg.cap.queue_size);
       json_get_bool(sobj, "response", &arg.cap.res_en);
       json_get_int(sobj, "instant", &arg.cap.instant);
+      json_get_int(sobj, "subsampling", &arg.cap.subsampling);
 
       arg.stream_en[STREAM_REC] = arg.cap.record_en;
       arg.stream_en[STREAM_RTSP] = arg.cap.rtsp_en;
@@ -894,6 +896,8 @@ gint ParserClass::arg_parser(int *argc, char **argv[]) {
        "capture async queue size, default(30)", "INT"},
       {"capinstant", 0, 0, G_OPTION_ARG_INT, &arg.cap.instant,
        "instant-snapshot single capture: 0=off, 1=ref-hold(light), 2=deep-copy(safe), default(0)", "INT"},
+      {"capsubsamp", 0, 0, G_OPTION_ARG_INT, &arg.cap.subsampling,
+       "turbo capture chroma subsampling: 444, 422 or 420, default(420)", "INT"},
       {"capdir", 'I', 0, G_OPTION_ARG_STRING, &arg.cap.path,
        "save capture file to directory, default capture", "STRING"},
       {"etcp", 'C', 0, G_OPTION_ARG_INT, &arg.tcp_en,
@@ -1434,6 +1438,18 @@ gint ParserClass::check_arg() {
         arg.queue_cap_src_time_ms, arg.queue_enc_src_frames,
         arg.queue_enc_budget_mb, arg.queue_enc_stat_sec);
 
+  // turbo 캡처의 색차 샘플링은 444/422/420 만 받는다. 그 밖의 값은 기본값으로 돌린다.
+  // 캡처가 꺼져 있어도 값은 정리해 둔다 — 디렉터리를 만드는 아래 블록과 달리 부작용이 없다.
+  if (arg.cap.subsampling != 444 && arg.cap.subsampling != 422 &&
+      arg.cap.subsampling != 420) {
+    __LOG(LOG_WARNING,
+          "[%s][%s:%d] invalid capture subsampling %d (expected 444/422/420), "
+          "using default %d",
+          LOG_KEY, _FILE_, __LINE__, arg.cap.subsampling,
+          DEFAULT_CAPTURE_SUBSAMPLING);
+    arg.cap.subsampling = DEFAULT_CAPTURE_SUBSAMPLING;
+  }
+
   if (arg.stream_en[STREAM_CAP]) {
     if (arg.cap.queue_size <= 0) {
       __LOG(LOG_WARNING,
@@ -1468,11 +1484,12 @@ gint ParserClass::check_arg() {
           arg.fps[STREAM_CAP][3]);
     __LOG(LOG_NOTICE,
           "[%s][%s:%d] capEnc:%s, MaxCnt:%d, res_en:%d, dir:%s, path:%s, "
-          "delay:%d, timeout:%d, padding:%d, quality:%d, queue_size:%d",
+          "delay:%d, timeout:%d, padding:%d, quality:%d, queue_size:%d, "
+          "subsampling:%d",
           LOG_KEY, _FILE_, __LINE__, arg.cap.encoder, arg.cap.maxCnt,
           arg.cap.res_en, arg.cap.dir ? arg.cap.dir : "(null)", arg.cap.path,
           arg.cap.delay, arg.cap.timeout, arg.cap.padding, arg.cap.quality,
-          arg.cap.queue_size);
+          arg.cap.queue_size, arg.cap.subsampling);
   }
 
   gint total_fps = 0;

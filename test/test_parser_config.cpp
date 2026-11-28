@@ -573,6 +573,39 @@ static void test_out_of_range_split_sec_falls_back_to_default(void)
     }
 }
 
+/* 이슈 #153 — turbo 캡처의 색차 샘플링. 기본값은 420 이고 444/422/420 만 받는다. */
+static void test_capture_subsampling_defaults_to_420_and_rejects_other_values(void)
+{
+    gchar appname[] = "gstApp";
+    const struct { gint in; gint want; } cases[] = {
+        {444, 444}, {422, 422}, {420, 420},
+        {0, DEFAULT_CAPTURE_SUBSAMPLING}, {411, DEFAULT_CAPTURE_SUBSAMPLING},
+        {-1, DEFAULT_CAPTURE_SUBSAMPLING}, {4444, DEFAULT_CAPTURE_SUBSAMPLING},
+    };
+    guint i;
+
+    CHECK(DEFAULT_CAPTURE_SUBSAMPLING == 420);
+    {
+        ParserClass parser;
+        parser.init_arg(appname);
+        CHECK(parser.arg.cap.subsampling == 420);
+    }
+
+    for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+        ParserClass parser;
+        parser.init_arg(appname);
+        parser.arg.stream_en[STREAM_REC] = FALSE;
+        parser.arg.stream_en[STREAM_RTSP] = FALSE;
+        parser.arg.stream_en[STREAM_CAP] = FALSE;
+        parser.arg.cap.subsampling = cases[i].in;
+        (void)parser.check_arg();
+        if (parser.arg.cap.subsampling != cases[i].want)
+            fprintf(stderr, "  case[%u] in=%d want=%d got=%d\n", i, cases[i].in,
+                    cases[i].want, parser.arg.cap.subsampling);
+        CHECK(parser.arg.cap.subsampling == cases[i].want);
+    }
+}
+
 /* ───────────────────────────── 이슈 #116 ─────────────────────────────
  * 옛 json_object_get_value() 는 목적지 타입이 아니라 JSON 값의 타입으로 분기해
  * data 를 캐스팅했다. 호출자가 무엇을 기대하는지 함수에 전달되지 않으므로,
@@ -690,6 +723,42 @@ static void test_array_in_scalar_slot_leaves_destination_untouched(void)
     g_free(json);
 }
 
+/* 이슈 #153 — 설정 파일의 capture.subsampling 을 읽는다. 키가 없으면 기본값이고,
+ * 문자열처럼 타입이 틀리면 기본값을 그대로 둔다. */
+static void test_capture_subsampling_is_read_from_runtime_json(void)
+{
+    static const gchar *const path[] = {"VHL_CAM", "capture", "subsampling",
+                                        NULL};
+    {
+        ParserClass parser;
+        gchar *json = runtime_json(NULL, "", "");
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.cap.subsampling == DEFAULT_CAPTURE_SUBSAMPLING);
+        g_free(json);
+    }
+    {
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_int(444));
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.cap.subsampling == 444);
+        g_free(json);
+    }
+    {
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_int(422));
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.cap.subsampling == 422);
+        g_free(json);
+    }
+    {
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_string("444"));
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.cap.subsampling == DEFAULT_CAPTURE_SUBSAMPLING);
+        g_free(json);
+    }
+}
+
 /* 보존 검사 — 수정 전후 모두 통과해야 한다. gboolean 은 gint 라 정수 0/1 은
  * 옛 코드에서도 크기가 맞아 정상 동작했다. 엄격화가 이걸 깨뜨리면 회귀다. */
 static void test_integer_zero_one_still_accepted_for_bool(void)
@@ -734,6 +803,8 @@ int main(void)
     test_wrong_typed_bool_leaves_destination_untouched();
     test_array_in_scalar_slot_leaves_destination_untouched();
     test_integer_zero_one_still_accepted_for_bool();
+    test_capture_subsampling_defaults_to_420_and_rejects_other_values();
+    test_capture_subsampling_is_read_from_runtime_json();
 
     printf("\nparser config test: %d checks, %d failures -> %s\n",
            g_checks, g_failures, g_failures ? "FAILED" : "PASSED");
