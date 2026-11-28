@@ -65,6 +65,8 @@ typedef struct _CaptureData
     const gchar *extention;
     gint quality;
     gint subsamp;   // turbo: TJSAMP_* (cap.subsampling 444/422/420 에서 변환, #153)
+    gboolean crop_en;   // 이 채널의 묶음에서 두 채널을 다 켰는가 (init 에서 설정)
+    gint src_caps_set;  // 비-crop: appsrc 캡스를 실제 스트림 캡스로 맞췄는가 (g_atomic_int, #152)
     // Async capture support
     GAsyncQueue *task_queue;
     GThread *worker_thread;
