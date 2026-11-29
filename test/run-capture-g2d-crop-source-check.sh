@@ -167,8 +167,23 @@ if 'gst_sample_unref(sample);if(g2d_zero_copy)g_atomic_int_set(&info->g2d_zc_bus
     fail('a sample dropped without a task must clear the held mark')
 if 'captureData.g2d_out=(g2d_crop&&captureData.enc_type==CAP_ENC_TURBO);' not in init:
     fail('g2d_out must be set only for the turbo G2D crop link (JPEG hands encoder output to the appsink)')
-if 'captureData.g2d_out=FALSE;g_atomic_int_set(&captureData.g2d_zc_busy,0);' not in init:
-    fail('init must reset g2d_out and the held mark')
+if 'captureData.g2d_out=FALSE;g_atomic_int_set(&captureData.g2d_zc_busy,0);g_atomic_int_set(&captureData.g2d_behind_reported,0);' not in init:
+    fail('init must reset g2d_out, the held mark and the last reported state')
+# 로그: 요청마다의 숫자는 DEBUG, NOTICE 는 상태가 바뀔 때만 (AGENTS.md 의 로그 규칙).
+report = squash(body_of(capture, 'static void capture_g2d_report_request('))
+if report.count('__LOG(LOG_DEBUG,') != 1 or 'g2dcropsamples:zero-copy%d,copied%d' not in report:
+    fail('the per-request sample counts must be logged at DEBUG')
+gate = 'if(!g_atomic_int_compare_and_exchange(&info->g2d_behind_reported,behind?0:1,behind)){return;}'
+if gate not in report:
+    fail('the notice lines must be emitted only when the reported state changes')
+if report.count('__LOG(LOG_NOTICE,') != 2 or report.find('__LOG(LOG_NOTICE,') < report.find(gate):
+    fail('the two notice lines (fell behind, keeps up again) must come after the change-only gate')
+if 'LOG_INFO' in report or 'LOG_WARNING' in report:
+    fail('use DEBUG for counts and NOTICE for the two transitions only')
+if all_code.count('capture_g2d_report_request(') != 3:
+    fail('expected the report helper to be defined once and called from the DONE and TIMEOUT paths')
+if all_code.count('g2dcropsamples:') != 1:
+    fail('the per-request counts line must exist only inside capture_g2d_report_request')
 
 print('capture g2d crop source contract: OK')
 PY

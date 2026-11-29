@@ -187,6 +187,32 @@ static GstSample *capture_g2d_detach_if_busy(CaptureData *info, GstSample *sampl
     return detached;
 }
 
+// #156: 요청이 끝날 때(완료 또는 시간 초과) 복사 집계를 남긴다.
+//   요청마다의 숫자는 DEBUG 다(배포 로그 수준은 NOTICE 라 장비에서는 보이지 않는다).
+//   운영자가 볼 줄은 상태가 바뀔 때만 한 번 남긴다: 요청의 절반 넘게 복사했으면 "밀림", 아니면 "따라감".
+//   완료는 압축 스레드에서, 시간 초과는 다른 스레드에서 부르므로 마지막으로 알린 상태는 채널마다 원자적으로 둔다.
+static void capture_g2d_report_request(CaptureData *info, CaptureRequest *req)
+{
+    if (!info || !req || !info->g2d_out) return;
+
+    const gint zero_copy = (gint)req->g2dZeroCopyCnt.load();
+    const gint copied = (gint)req->g2dCopyCnt.load();
+    __LOG(LOG_DEBUG, "[%s][%s:%d] ch%d g2d crop samples: zero-copy %d, copied %d",
+          CAP_LOG_KEY, _FILE_, __LINE__, info->ch, zero_copy, copied);
+
+    const gint behind = (copied > zero_copy) ? 1 : 0;
+    if (!g_atomic_int_compare_and_exchange(&info->g2d_behind_reported, behind ? 0 : 1, behind)) {
+        return;   // 알린 상태와 같다
+    }
+    if (behind) {
+        __LOG(LOG_NOTICE, "[%s][%s:%d] ch%d capture compression fell behind the frame rate: g2d crop samples are being copied (zero-copy %d, copied %d in this request)",
+              CAP_LOG_KEY, _FILE_, __LINE__, info->ch, zero_copy, copied);
+    } else {
+        __LOG(LOG_NOTICE, "[%s][%s:%d] ch%d capture compression keeps up again: g2d crop samples pass without a copy (zero-copy %d, copied %d in this request)",
+              CAP_LOG_KEY, _FILE_, __LINE__, info->ch, zero_copy, copied);
+    }
+}
+
 // Forward declarations for buffered capture helpers
 static void clear_buffering_buffers(CaptureData *info);
 static gpointer buffering_feeder_thread(gpointer user_data);
@@ -383,12 +409,7 @@ static gpointer capture_worker_thread(gpointer user_data)
                       CAP_LOG_KEY, _FILE_, __LINE__, task->info->ch,
                       task->request->filePath ? task->request->filePath : "(null)",
                       new_count, task->request->maxCnt, (gint)task->request->droppedCnt.load(), elapsed_ms);
-                if (task->info->g2d_out) {
-                    const gint copied = (gint)task->request->g2dCopyCnt.load();
-                    __LOG(copied > 0 ? LOG_NOTICE : LOG_INFO, "[%s][%s:%d] ch%d g2d crop samples: zero-copy %d, copied %d",
-                          CAP_LOG_KEY, _FILE_, __LINE__, task->info->ch,
-                          (gint)task->request->g2dZeroCopyCnt.load(), copied);
-                }
+                capture_g2d_report_request(task->info, task->request.get());
 
                 // Start buffered collection for next pending request (PNG only)
                 {
@@ -1215,12 +1236,7 @@ gboolean CaptureBin::checkTimeout()
                   elapsed_ms, captureData.current_request->timeoutMs, 
                   g_atomic_int_get(&captureData.current_request->captureCnt), 
                   captureData.current_request->maxCnt);
-            if (captureData.g2d_out) {
-                const gint copied = (gint)captureData.current_request->g2dCopyCnt.load();
-                __LOG(copied > 0 ? LOG_NOTICE : LOG_INFO, "[%s][%s:%d] ch%d g2d crop samples: zero-copy %d, copied %d",
-                      CAP_LOG_KEY, _FILE_, __LINE__, captureData.ch,
-                      (gint)captureData.current_request->g2dZeroCopyCnt.load(), copied);
-            }
+            capture_g2d_report_request(&captureData, captureData.current_request.get());
 
             captureData.current_request->timed_out.store(true);
 
@@ -1504,6 +1520,7 @@ gboolean CaptureBin::init(guint8 ch)
     captureData.crop_en = crop_en;
     captureData.g2d_out = FALSE;
     g_atomic_int_set(&captureData.g2d_zc_busy, 0);
+    g_atomic_int_set(&captureData.g2d_behind_reported, 0);
     g_atomic_int_set(&captureData.src_caps_set, 0);   // init 이 다시 불리면 새 appsrc 에 다시 맞춘다 (#152)
     captureData.quality = cmdArg.cap.quality;
     captureData.subsamp = capture_subsampling_to_tjsamp(cmdArg.cap.subsampling);

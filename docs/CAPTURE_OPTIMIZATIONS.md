@@ -220,7 +220,7 @@ So `on_new_sample_to_file()` hands a sample over without a copy only when no ear
 - Not behind: no copy, as measured below.
 - Behind: one copy per frame, about what `videocrop` cost, and the backlog behaves as it did with `videocrop`: the task queue grows to `capture.queue_size` (30) and further frames are dropped.
 - Every place that discards a task goes through `capture_task_release_sample()`, which clears the "held" mark. A mark that stayed set would make the channel copy every frame from then on.
-- Each request logs `g2d crop samples: zero-copy N, copied M`, at notice level when `M` is above zero and at info level otherwise.
+- Each request logs `g2d crop samples: zero-copy N, copied M` at debug level. At notice level there is one line when a channel falls behind (a request in which more samples were copied than passed without a copy) and one line when it keeps up again; nothing is repeated while the state stays the same.
 
 ### First-frame check
 G2D honouring the crop meta is behaviour observed on this BSP, not a documented contract. If it were ignored, G2D would squeeze the whole double-width frame into one channel's size without any error. On the first output frame the helper therefore compares 64 sample pixels with the source region and logs `g2d crop check ok` or, at error level, `g2d crop check FAILED`.

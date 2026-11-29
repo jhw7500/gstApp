@@ -71,6 +71,7 @@ typedef struct _CaptureData
     gint src_caps_set;  // 비-crop: appsrc 캡스를 실제 스트림 캡스로 맞췄는가 (g_atomic_int, #152)
     gboolean g2d_out;   // G2D 가 잘라낸 버퍼가 이 채널의 appsink 로 온다 (init 에서 설정, #156)
     gint g2d_zc_busy;   // 복사 없이 넘긴 G2D 표본을 작업이 쥐고 있는가 (g_atomic_int, #156)
+    gint g2d_behind_reported;   // 마지막으로 알린 상태: 0 = 압축이 따라감, 1 = 밀림 (g_atomic_int, #156)
     // Async capture support
     GAsyncQueue *task_queue;
     GThread *worker_thread;
