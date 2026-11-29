@@ -188,6 +188,58 @@ Image quality on two camera frames, compared with the source RGBx frame: luma PS
 - `captureBin.cpp`: `compress_frame_to_jpeg()` uses the configured value
 - `test/test_parser_config.cpp`: default, accepted values, rejected values, JSON read
 
+## 6. G2D Channel Crop (`--capg2dcrop` / JSON `g2d_crop`)
+
+### Problem
+When two cameras arrive as one side-by-side frame (the dual-wide config), the capture path cut one channel out with `videocrop`, which copies the channel on the CPU for every captured frame (measured below: 9-11% of one core per channel at 10 fps). The G2D element that follows it (`imxvideoconvert_g2d`) converts the frame anyway and can take the crop region with it.
+
+### Solution
+`VHL_CAM.capture.g2d_crop` (JSON boolean) or `--capg2dcrop` chooses who crops.
+
+- **The default is `true`.** `videocrop` is left out of the link. A pad probe on the G2D element's sink pad wraps each incoming buffer in a new buffer that shares the same memory, attaches a `GstVideoCropMeta` for this channel's half, and G2D crops while it copies. The capsfilter after G2D pins the output to one channel's size, `RGBx`, and pixel aspect ratio 1/1, which is what the encoders received before.
+- Set `false` to get the previous `videocrop` link back.
+- It applies to the turbo and JPEG encoders when the dual-wide config is active. With one channel per pair there is nothing to crop and the key has no effect.
+- PNG and raw keep `videocrop`. PNG uses the software converter, which does not know the crop meta. Raw writes the whole buffer to the file, and the G2D output buffer has its height aligned to 16 (1080 becomes 1088), so the file would grow from 8,294,400 to 8,355,840 bytes (measured).
+- A missing key means the default; older config files do not have it.
+- Like the other capture keys, the JSON value is read only when `capture.enable` is true.
+
+`imxvideoconvert_g2d` also has a `videocrop-meta-enable` property (off by default). Turning it on while keeping `videocrop` was tried in the recording pipeline only, where the pipeline stopped with `Internal data stream error` on the target; it was not tried for capture.
+
+### Buffer lifetime
+The double-width buffers come from a pool of three that recording, RTSP and capture share, so the original buffer has to be released at the right moment (`g2dCrop.cpp`):
+
+- Releasing it before the wrapped copy is gone makes the pool discard the buffer and allocate a new one every frame.
+- Holding it until the next frame pins a pool buffer, and capture has no next frame while no request is pending.
+- So the sink probe keeps the original and the probe on the G2D source pad releases it. `GstBaseTransform` drops its input (the wrapped copy) before it pushes the output, so by then the memory is no longer shared and the pool reuses the buffer.
+
+### First-frame check
+G2D honouring the crop meta is behaviour observed on this BSP, not a documented contract. If it were ignored, G2D would squeeze the whole double-width frame into one channel's size without any error. On the first output frame the helper therefore compares 64 sample pixels with the source region and logs `g2d crop check ok` or, at error level, `g2d crop check FAILED`.
+
+### Measured (2026-11-29, one board, this implementation)
+1920x1080, four channels in two dual-wide pairs, 10 fps per channel, every frame captured, quality 85, 4:2:0, recording and RTSP off. A capture request is limited to about 5 seconds, so the CPU was sampled in 3-second windows inside 45-frame requests (40 frames for JPEG) sent to the four channels 0.3 seconds apart. Turbo has 10 windows per row, taken in the order off, on, on, off; JPEG has 2 windows per row.
+
+| Encoder | `g2d_crop` | gstApp CPU (one core = 100%) | Board CPU (four cores = 100%) |
+|---|---|---|---|
+| turbo | `false` | 159.4% (155.8-163.8) | 44.0% |
+| turbo | `true` | 136.6% (133.6-139.9) | 37.8% |
+| jpeg | `false` | 316.4% | 83.2% |
+| jpeg | `true` | 294.8% | 76.8% |
+
+- Turbo, per channel: the thread that ran `videocrop` went from 9-11% to under 1%, and the compression thread went from 28-29% to 32-34%. The cause of that rise was not investigated.
+- Every request finished with all frames saved in both settings (no timeout), and the saved files have the same resolution (1920x1080) and pixel format (`yuvj420p` for turbo, `gbrp` for JPEG).
+- Same picture: one JPEG sample per channel from each setting, shrunk to 96x54 grey, differs by a mean of at most 0.42 (of 255) for the same channel and at least 5.40 between different channels. The frames were taken at different times, so they are not byte-identical.
+- Instant snapshot (`capture.instant` 1 and 2) with `g2d_crop` on: three single-frame requests per channel were all saved and the first-frame check passed.
+- Raw with `g2d_crop` on keeps its 8,294,400-byte files, and one channel per pair captures as before.
+- The first-frame check does catch a wrong crop: a build changed to attach the other half's region logged `g2d crop check FAILED` on all four channels (45 to 54 of 64 sample pixels differed).
+
+### Changes
+- `g2dCrop.h`, `g2dCrop.cpp`: the pad-probe helper (also meant for the recording path, issue #157)
+- `parser.h`: `DEFAULT_CAPTURE_G2D_CROP`
+- `parser.cpp`: JSON key, `--capg2dcrop`, normalisation in `check_arg()`
+- `captureBin.cpp`: link selection, caps pinning, helper installation
+- `test/test_parser_config.cpp`: default, JSON true/false/0, wrong type, command-line normalisation
+- `test/run-capture-g2d-crop-source-check.sh`: link shape, caps pinning, crop half, buffer release order
+
 ## Testing Checklist
 
 ### 1. Valve Element Test

@@ -130,8 +130,9 @@ turbo = re.search(r'case\s+CAP_ENC_TURBO\s*:(.*?)break\s*;', init, flags=re.DOTA
 if not turbo:
     fail('missing source contract: case CAP_ENC_TURBO in CaptureBin::init')
 links = re.findall(r'gst_element_link_many\s*\(([^;]*?)\)\s*;', turbo.group(1))
-if len(links) != 2:
-    fail(f'CAP_ENC_TURBO must have exactly the crop and non-crop links (found {len(links)})')
+# #156 부터 crop 구성의 연결이 둘이다: G2D 가 잘라내는 연결과, 설정으로 되돌리는 videocrop 연결.
+if len(links) != 3:
+    fail(f'CAP_ENC_TURBO must have exactly the g2d-crop, videocrop and non-crop links (found {len(links)})')
 for args in links:
     names = [a.strip() for a in args.split(',')]
     if 'be.imx_convert' not in names:

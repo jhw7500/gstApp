@@ -759,6 +759,69 @@ static void test_capture_subsampling_is_read_from_runtime_json(void)
     }
 }
 
+/* 이슈 #156 — capture.g2d_crop 은 기본이 켬이고, 설정 파일에 없으면 조용히 기본값을 쓴다.
+ * JSON true/false 와 정수 0/1 을 받고, 타입이 틀리면 기본값을 그대로 둔다. */
+static void test_capture_g2d_crop_defaults_on_and_is_read_from_runtime_json(void)
+{
+    static const gchar *const path[] = {"VHL_CAM", "capture", "g2d_crop", NULL};
+    gchar appname[] = "gstApp";
+
+    CHECK(DEFAULT_CAPTURE_G2D_CROP == 1);
+    {
+        ParserClass parser;
+        parser.init_arg(appname);
+        CHECK(parser.arg.cap.g2d_crop == TRUE);
+    }
+    {   /* 키가 없는 예전 설정 파일 */
+        ParserClass parser;
+        gchar *json = runtime_json(NULL, "", "");
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.cap.g2d_crop == TRUE);
+        g_free(json);
+    }
+    {
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_boolean(FALSE));
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.cap.g2d_crop == FALSE);
+        g_free(json);
+    }
+    {
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_boolean(TRUE));
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.cap.g2d_crop == TRUE);
+        g_free(json);
+    }
+    {
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_int(0));
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.cap.g2d_crop == FALSE);
+        g_free(json);
+    }
+    {   /* 타입이 틀리면 기본값(켬)을 그대로 둔다 */
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_string("false"));
+        (void)parse_marked(&parser, json, NULL);
+        CHECK(parser.arg.cap.g2d_crop == TRUE);
+        g_free(json);
+    }
+    {   /* 명령줄 정수는 check_arg() 가 0/1 로 정리한다 */
+        ParserClass parser;
+        parser.init_arg(appname);
+        parser.arg.stream_en[STREAM_REC] = FALSE;
+        parser.arg.stream_en[STREAM_RTSP] = FALSE;
+        parser.arg.stream_en[STREAM_CAP] = FALSE;
+        parser.arg.cap.g2d_crop = 5;
+        (void)parser.check_arg();
+        CHECK(parser.arg.cap.g2d_crop == TRUE);
+        parser.arg.cap.g2d_crop = 0;
+        (void)parser.check_arg();
+        CHECK(parser.arg.cap.g2d_crop == FALSE);
+    }
+}
+
 /* 보존 검사 — 수정 전후 모두 통과해야 한다. gboolean 은 gint 라 정수 0/1 은
  * 옛 코드에서도 크기가 맞아 정상 동작했다. 엄격화가 이걸 깨뜨리면 회귀다. */
 static void test_integer_zero_one_still_accepted_for_bool(void)
@@ -805,6 +868,7 @@ int main(void)
     test_integer_zero_one_still_accepted_for_bool();
     test_capture_subsampling_defaults_to_420_and_rejects_other_values();
     test_capture_subsampling_is_read_from_runtime_json();
+    test_capture_g2d_crop_defaults_on_and_is_read_from_runtime_json();
 
     printf("\nparser config test: %d checks, %d failures -> %s\n",
            g_checks, g_failures, g_failures ? "FAILED" : "PASSED");

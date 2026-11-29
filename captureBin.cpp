@@ -13,6 +13,7 @@
 #include "captureBin.h"
 #include "parser.h"
 #include "tcpServer.h"
+#include "g2dCrop.h"
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/app/gstappsink.h>
@@ -42,6 +43,15 @@ static void destroy_compressor(CaptureData *info) {
         tjDestroy(info->tjCompressor);
         info->tjCompressor = NULL;
     }
+}
+
+// #156: videocrop 이 있을 때 G2D 는 입력과 같은 크기·형식(RGBx)을 그대로 넘겼다. G2D 가 채널을
+// 잘라낼 때는 입력(2배 폭)과 출력의 크기가 달라 G2D 가 형식과 화소 비율을 새로 협상하므로,
+// 지금까지 인코더에 들어가던 형식(RGBx)과 화소 비율(1:1)을 capsfilter 에 고정해 저장 결과를 같게 한다.
+static void capture_g2d_crop_pin_caps(GstCaps *caps)
+{
+    gst_caps_set_simple(caps, "format", G_TYPE_STRING, "RGBx",
+                        "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, NULL);
 }
 
 // cap.subsampling(444/422/420)을 TurboJPEG 상수로 바꾼다. check_arg() 가 값을 걸러 주고,
@@ -1521,6 +1531,14 @@ gboolean CaptureBin::init(guint8 ch)
         return ret;
     }
 
+    // #156: 두 채널 묶음에서 채널을 떼어 내는 일을 videocrop(CPU 복사) 대신 G2D 에 맡긴다.
+    // 설정 capture.g2d_crop(기본 켬)이 꺼져 있으면 지금 방식 그대로다. turbo 와 JPEG 에만 쓴다.
+    //  - PNG 는 변환 요소가 소프트웨어(videoconvert)라 잘라낼 영역 정보를 모른다.
+    //  - RAW 는 버퍼를 통째로 파일에 쓰는데, G2D 출력 버퍼는 높이가 16의 배수로 맞춰져 있어
+    //    (1080 -> 1088) 파일 크기가 달라진다. 그래서 videocrop 경로를 유지한다.
+    const gboolean g2d_crop = crop_en && cmdArg.cap.g2d_crop &&
+                              (captureData.enc_type == CAP_ENC_TURBO || captureData.enc_type == CAP_ENC_JPEG);
+
     gst_bin_add_many(GST_BIN(be.bin), be.queue, be.valve, be.queue2, be.imx_convert, be.appsink, be.crop, be.overlay, \
                     be.capsfilter, be.queue_sink, be.appsrc, NULL);
     if (be.enc) {
@@ -1571,7 +1589,8 @@ gboolean CaptureBin::init(guint8 ch)
     switch(captureData.enc_type)
     {
         case CAP_ENC_JPEG:
-            if(crop_en) ret = gst_element_link_many(be.appsrc, be.crop, be.imx_convert, be.capsfilter, be.enc, be.queue2, be.appsink, NULL);
+            if(g2d_crop) ret = gst_element_link_many(be.appsrc, be.imx_convert, be.capsfilter, be.enc, be.queue2, be.appsink, NULL);
+            else if(crop_en) ret = gst_element_link_many(be.appsrc, be.crop, be.imx_convert, be.capsfilter, be.enc, be.queue2, be.appsink, NULL);
             else ret = gst_element_link_many(be.appsrc, be.capsfilter, be.enc, be.queue2, be.appsink, NULL);
             caps = gst_caps_new_simple("video/x-raw",
                                         //"format", G_TYPE_STRING, "RGBx",
@@ -1579,6 +1598,7 @@ gboolean CaptureBin::init(guint8 ch)
                                         "height", G_TYPE_INT, cmdArg.height,
                                         "framerate", GST_TYPE_FRACTION, captureData.fps, 1,
                                         NULL);
+            if (g2d_crop) capture_g2d_crop_pin_caps(caps);
             g_object_set(be.capsfilter, "caps", caps, NULL);
             gst_caps_unref(caps);
             g_object_set(be.enc, "quality", captureData.quality, NULL);
@@ -1617,9 +1637,11 @@ gboolean CaptureBin::init(guint8 ch)
                                         "height", G_TYPE_INT, cmdArg.height,
                                         "framerate", GST_TYPE_FRACTION, captureData.fps, 1,
                                         NULL);
+            if (g2d_crop) capture_g2d_crop_pin_caps(caps);
             g_object_set(be.capsfilter, "caps", caps, NULL);
             gst_caps_unref(caps);
-            if(crop_en) ret = gst_element_link_many(be.appsrc, be.crop, be.imx_convert, be.capsfilter, be.queue2, be.appsink, NULL);
+            if(g2d_crop) ret = gst_element_link_many(be.appsrc, be.imx_convert, be.capsfilter, be.queue2, be.appsink, NULL);
+            else if(crop_en) ret = gst_element_link_many(be.appsrc, be.crop, be.imx_convert, be.capsfilter, be.queue2, be.appsink, NULL);
             // #152: 비-crop 은 카메라 형식 그대로 들어오므로 여기서 RGBx 로 바꾼다.
             else ret = gst_element_link_many(be.appsrc, be.imx_convert, be.capsfilter, be.queue2, be.appsink, NULL);
             break;
@@ -1644,6 +1666,13 @@ gboolean CaptureBin::init(guint8 ch)
     if (!ret) {
         __LOG(LOG_CRIT, "[%s][%s:%d] capture queue_sink link err", CAP_LOG_KEY, _FILE_, __LINE__);
         return ret;
+    }
+
+    // #156: 잘라낼 영역은 아래 be.crop 설정과 같은 절반이다(짝수 채널이 오른쪽).
+    if (g2d_crop &&
+        !g2d_crop_install(be.imx_convert, (captureData.ch % 2 == 0) ? (guint)cmdArg.width : 0,
+                          (guint)cmdArg.width, (guint)cmdArg.height, CAP_LOG_KEY, captureData.ch)) {
+        return 0;
     }
 
     g_object_set(be.appsrc, "is-live", TRUE, NULL);
