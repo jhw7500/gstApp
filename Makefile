@@ -69,7 +69,7 @@ CXXFLAGS += $(ALL_CFLAGS) $(CPP_PERF_FLAGS)
 
 ALLFLAGS=$(ALL_CFLAGS) $(ALL_LDFLAGS) -lturbojpeg
 #OBJS = videoBin.o recordBin.o muxSinkBin.o rtspServerBin.o audioBin.o muxBin.o
-OBJS = videoBin.o recordBin.o muxSinkBin.o rtspServerBin.o rtspSync.o testBin.o captureBin.o util.o parser.o cfgjson.o aes.o tcpServer.o audioBin.o ipc.o encoderBin.o encoderStat.o healthProducer.o max9296Prepare.o max9296Controls.o
+OBJS = videoBin.o recordBin.o muxSinkBin.o rtspServerBin.o rtspSync.o testBin.o captureBin.o util.o parser.o cfgjson.o aes.o tcpServer.o audioBin.o ipc.o encoderBin.o encoderStat.o healthProducer.o max9296Prepare.o max9296Controls.o g2dCrop.o
 
 $(OUTPUT)/gstApp : $(OBJS) main.cpp | $(OUTPUT) $(OBJ)
 	$(CXX) $(CPP_PERF_FLAGS) -o $@ $^ $(ALLFLAGS)
@@ -140,11 +140,14 @@ rtspSync.o : rtspSync.cpp rtspSync.h util.h
 testBin.o : testBin.cpp testBin.h
 	$(CXX) $(CXXFLAGS) -c testBin.cpp
 
-captureBin.o : captureBin.cpp captureBin.h
+captureBin.o : captureBin.cpp captureBin.h g2dCrop.h
 	$(CXX) $(CXXFLAGS) -c captureBin.cpp
 
 util.o : util.cpp util.h
 	$(CXX) $(CXXFLAGS) -c util.cpp
+
+g2dCrop.o : g2dCrop.cpp g2dCrop.h util.h
+	$(CXX) $(CXXFLAGS) -c g2dCrop.cpp
 
 parser.o : parser.cpp parser.h cfgjson.h max9296Controls.h
 	$(CXX) $(CXXFLAGS) -c parser.cpp

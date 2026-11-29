@@ -13,6 +13,7 @@
 #include "captureBin.h"
 #include "parser.h"
 #include "tcpServer.h"
+#include "g2dCrop.h"
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/app/gstappsink.h>
@@ -42,6 +43,15 @@ static void destroy_compressor(CaptureData *info) {
         tjDestroy(info->tjCompressor);
         info->tjCompressor = NULL;
     }
+}
+
+// #156: videocrop 이 있을 때 G2D 는 입력과 같은 크기·형식(RGBx)을 그대로 넘겼다. G2D 가 채널을
+// 잘라낼 때는 입력(2배 폭)과 출력의 크기가 달라 G2D 가 형식과 화소 비율을 새로 협상하므로,
+// 지금까지 인코더에 들어가던 형식(RGBx)과 화소 비율(1:1)을 capsfilter 에 고정해 저장 결과를 같게 한다.
+static void capture_g2d_crop_pin_caps(GstCaps *caps)
+{
+    gst_caps_set_simple(caps, "format", G_TYPE_STRING, "RGBx",
+                        "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, NULL);
 }
 
 // cap.subsampling(444/422/420)을 TurboJPEG 상수로 바꾼다. check_arg() 가 값을 걸러 주고,
@@ -131,7 +141,77 @@ struct _AsyncCaptureTask {
 
     // Linked Request
     std::shared_ptr<CaptureRequest> request;
+
+    gboolean g2d_zero_copy;   // sample 이 G2D 풀 버퍼를 그대로 쥐고 있다 (#156)
 };
+
+// #156: 작업이 쥔 표본을 놓는다. 복사 없이 넘긴 G2D 표본이었으면 "쥐고 있음" 표시도 지운다.
+// 작업을 버리는 자리는 모두 이 함수를 쓴다. 표시가 남으면 그 채널은 이후 모든 프레임을 복사한다.
+static void capture_task_release_sample(AsyncCaptureTask *task)
+{
+    if (!task) return;
+    if (task->sample) {
+        gst_sample_unref(task->sample);
+        task->sample = NULL;
+    }
+    if (task->g2d_zero_copy && task->info) {
+        g_atomic_int_set(&task->info->g2d_zc_busy, 0);
+        task->g2d_zero_copy = FALSE;
+    }
+}
+
+// #156: G2D 가 잘라낸 표본을 작업에 넘기기 전에 부른다.
+//   G2D 출력 풀은 작다(이 BSP 에서 3개). 압축이 밀려 앞 표본을 작업이 아직 쥐고 있는데 다음 표본도
+//   그대로 넘기면 풀이 바닥나 G2D 가 멈추고, 그동안 녹화와 같이 쓰는 묶음 버퍼가 캡처 쪽에 쌓여
+//   녹화 입력이 캡처 압축 속도로 떨어진다(보드에서 30fps -> 18fps 로 확인).
+//   그래서 앞 표본이 살아 있으면 이 표본은 일반 메모리로 복사하고 G2D 버퍼를 바로 놓는다.
+//   밀리지 않을 때는 복사가 없고, 밀릴 때는 videocrop 경로처럼 대기열(queue_size)까지 쌓인 뒤 버려진다.
+//   appsink 는 표본 객체 하나를 다시 쓰므로(1.18) 표본에 해제 알림을 다는 방식은 쓸 수 없다.
+//   반환: 작업에 넘길 표본. *zero_copy 가 TRUE 면 복사 없이 넘긴 것이고, 놓을 때 표시를 지워야 한다.
+static GstSample *capture_g2d_detach_if_busy(CaptureData *info, GstSample *sample, gboolean *zero_copy)
+{
+    *zero_copy = FALSE;
+    if (g_atomic_int_compare_and_exchange(&info->g2d_zc_busy, 0, 1)) {
+        *zero_copy = TRUE;
+        return sample;
+    }
+
+    GstBuffer *src = gst_sample_get_buffer(sample);
+    GstBuffer *copy = src ? gst_buffer_copy_deep(src) : NULL;
+    if (!copy) {
+        return sample;   // 복사 실패: 풀 버퍼를 쥔 채로 넘긴다
+    }
+    GstSample *detached = gst_sample_new(copy, gst_sample_get_caps(sample), gst_sample_get_segment(sample), NULL);
+    gst_buffer_unref(copy);
+    gst_sample_unref(sample);
+    return detached;
+}
+
+// #156: 요청이 끝날 때(완료 또는 시간 초과) 복사 집계를 남긴다.
+//   요청마다의 숫자는 DEBUG 다(배포 로그 수준은 NOTICE 라 장비에서는 보이지 않는다).
+//   운영자가 볼 줄은 상태가 바뀔 때만 한 번 남긴다: 요청의 절반 넘게 복사했으면 "밀림", 아니면 "따라감".
+//   완료는 압축 스레드에서, 시간 초과는 다른 스레드에서 부르므로 마지막으로 알린 상태는 채널마다 원자적으로 둔다.
+static void capture_g2d_report_request(CaptureData *info, CaptureRequest *req)
+{
+    if (!info || !req || !info->g2d_out) return;
+
+    const gint zero_copy = (gint)req->g2dZeroCopyCnt.load();
+    const gint copied = (gint)req->g2dCopyCnt.load();
+    __LOG(LOG_DEBUG, "[%s][%s:%d] ch%d g2d crop samples: zero-copy %d, copied %d",
+          CAP_LOG_KEY, _FILE_, __LINE__, info->ch, zero_copy, copied);
+
+    const gint behind = (copied > zero_copy) ? 1 : 0;
+    if (!g_atomic_int_compare_and_exchange(&info->g2d_behind_reported, behind ? 0 : 1, behind)) {
+        return;   // 알린 상태와 같다
+    }
+    if (behind) {
+        __LOG(LOG_NOTICE, "[%s][%s:%d] ch%d capture compression fell behind the frame rate: g2d crop samples are being copied (zero-copy %d, copied %d in this request)",
+              CAP_LOG_KEY, _FILE_, __LINE__, info->ch, zero_copy, copied);
+    } else {
+        __LOG(LOG_NOTICE, "[%s][%s:%d] ch%d capture compression keeps up again: g2d crop samples pass without a copy (zero-copy %d, copied %d in this request)",
+              CAP_LOG_KEY, _FILE_, __LINE__, info->ch, zero_copy, copied);
+    }
+}
 
 // Forward declarations for buffered capture helpers
 static void clear_buffering_buffers(CaptureData *info);
@@ -191,7 +271,7 @@ static gpointer capture_worker_thread(gpointer user_data)
         if(!task) continue;
 
         if (task->request && task->request->timed_out.load()) {
-            if (task->sample) gst_sample_unref(task->sample);
+            capture_task_release_sample(task);
             if (task->file_path) g_free(task->file_path);
             g_free(task);
             continue;
@@ -329,6 +409,7 @@ static gpointer capture_worker_thread(gpointer user_data)
                       CAP_LOG_KEY, _FILE_, __LINE__, task->info->ch,
                       task->request->filePath ? task->request->filePath : "(null)",
                       new_count, task->request->maxCnt, (gint)task->request->droppedCnt.load(), elapsed_ms);
+                capture_g2d_report_request(task->info, task->request.get());
 
                 // Start buffered collection for next pending request (PNG only)
                 {
@@ -358,7 +439,7 @@ static gpointer capture_worker_thread(gpointer user_data)
         }
 
         // Cleanup
-        if(task->sample) gst_sample_unref(task->sample);
+        capture_task_release_sample(task);
         if(task->file_path) g_free(task->file_path);
         g_free(task);
     }
@@ -619,6 +700,15 @@ static GstFlowReturn on_new_sample_to_file(GstElement *sink, gpointer userData)
         return GST_FLOW_ERROR;
     }
 
+    // #156: 앞 표본이 아직 처리 중이면 G2D 버퍼를 놓고 복사본을 넘긴다. 복사는 잠금 밖에서 한다.
+    gboolean g2d_zero_copy = FALSE;
+    gboolean g2d_copied = FALSE;
+    if (info->g2d_out) {
+        GstSample *pulled = sample;
+        sample = capture_g2d_detach_if_busy(info, sample, &g2d_zero_copy);
+        g2d_copied = (sample != pulled);
+    }
+
     bool should_drop = false;
     const gchar *drop_reason = NULL;
     std::shared_ptr<CaptureRequest> req;
@@ -666,6 +756,9 @@ static GstFlowReturn on_new_sample_to_file(GstElement *sink, gpointer userData)
                 task->sample = sample;
                 task->info = info;
                 task->request = req; // Link to request
+                task->g2d_zero_copy = g2d_zero_copy;
+                if (g2d_zero_copy) req->g2dZeroCopyCnt.fetch_add(1);
+                else if (g2d_copied) req->g2dCopyCnt.fetch_add(1);
 
                 // Capture sample timestamps for debug/metrics
                 task->running_time = get_pipeline_running_time();
@@ -752,6 +845,7 @@ static GstFlowReturn on_new_sample_to_file(GstElement *sink, gpointer userData)
             }
         }
         gst_sample_unref(sample);
+        if (g2d_zero_copy) g_atomic_int_set(&info->g2d_zc_busy, 0);   // 작업에 넘기지 않았다
     }
 
     return GST_FLOW_OK;
@@ -897,7 +991,7 @@ CaptureBin::~CaptureBin()
     if(captureData.task_queue) {
         AsyncCaptureTask *task;
         while((task = (AsyncCaptureTask *)g_async_queue_try_pop(captureData.task_queue)) != NULL) {
-            if(task->sample) gst_sample_unref(task->sample);
+            capture_task_release_sample(task);
             if(task->file_path) g_free(task->file_path);
             g_free(task);
         }
@@ -1142,6 +1236,7 @@ gboolean CaptureBin::checkTimeout()
                   elapsed_ms, captureData.current_request->timeoutMs, 
                   g_atomic_int_get(&captureData.current_request->captureCnt), 
                   captureData.current_request->maxCnt);
+            capture_g2d_report_request(&captureData, captureData.current_request.get());
 
             captureData.current_request->timed_out.store(true);
 
@@ -1423,6 +1518,9 @@ gboolean CaptureBin::init(guint8 ch)
     captureData.ch = ch;
     captureData.fps = cmdArg.fps[STREAM_CAP][captureData.ch];
     captureData.crop_en = crop_en;
+    captureData.g2d_out = FALSE;
+    g_atomic_int_set(&captureData.g2d_zc_busy, 0);
+    g_atomic_int_set(&captureData.g2d_behind_reported, 0);
     g_atomic_int_set(&captureData.src_caps_set, 0);   // init 이 다시 불리면 새 appsrc 에 다시 맞춘다 (#152)
     captureData.quality = cmdArg.cap.quality;
     captureData.subsamp = capture_subsampling_to_tjsamp(cmdArg.cap.subsampling);
@@ -1521,6 +1619,14 @@ gboolean CaptureBin::init(guint8 ch)
         return ret;
     }
 
+    // #156: 두 채널 묶음에서 채널을 떼어 내는 일을 videocrop(CPU 복사) 대신 G2D 에 맡긴다.
+    // 설정 capture.g2d_crop(기본 켬)이 꺼져 있으면 지금 방식 그대로다. turbo 와 JPEG 에만 쓴다.
+    //  - PNG 는 변환 요소가 소프트웨어(videoconvert)라 잘라낼 영역 정보를 모른다.
+    //  - RAW 는 버퍼를 통째로 파일에 쓰는데, G2D 출력 버퍼는 높이가 16의 배수로 맞춰져 있어
+    //    (1080 -> 1088) 파일 크기가 달라진다. 그래서 videocrop 경로를 유지한다.
+    const gboolean g2d_crop = crop_en && cmdArg.cap.g2d_crop &&
+                              (captureData.enc_type == CAP_ENC_TURBO || captureData.enc_type == CAP_ENC_JPEG);
+
     gst_bin_add_many(GST_BIN(be.bin), be.queue, be.valve, be.queue2, be.imx_convert, be.appsink, be.crop, be.overlay, \
                     be.capsfilter, be.queue_sink, be.appsrc, NULL);
     if (be.enc) {
@@ -1571,7 +1677,8 @@ gboolean CaptureBin::init(guint8 ch)
     switch(captureData.enc_type)
     {
         case CAP_ENC_JPEG:
-            if(crop_en) ret = gst_element_link_many(be.appsrc, be.crop, be.imx_convert, be.capsfilter, be.enc, be.queue2, be.appsink, NULL);
+            if(g2d_crop) ret = gst_element_link_many(be.appsrc, be.imx_convert, be.capsfilter, be.enc, be.queue2, be.appsink, NULL);
+            else if(crop_en) ret = gst_element_link_many(be.appsrc, be.crop, be.imx_convert, be.capsfilter, be.enc, be.queue2, be.appsink, NULL);
             else ret = gst_element_link_many(be.appsrc, be.capsfilter, be.enc, be.queue2, be.appsink, NULL);
             caps = gst_caps_new_simple("video/x-raw",
                                         //"format", G_TYPE_STRING, "RGBx",
@@ -1579,6 +1686,7 @@ gboolean CaptureBin::init(guint8 ch)
                                         "height", G_TYPE_INT, cmdArg.height,
                                         "framerate", GST_TYPE_FRACTION, captureData.fps, 1,
                                         NULL);
+            if (g2d_crop) capture_g2d_crop_pin_caps(caps);
             g_object_set(be.capsfilter, "caps", caps, NULL);
             gst_caps_unref(caps);
             g_object_set(be.enc, "quality", captureData.quality, NULL);
@@ -1617,9 +1725,11 @@ gboolean CaptureBin::init(guint8 ch)
                                         "height", G_TYPE_INT, cmdArg.height,
                                         "framerate", GST_TYPE_FRACTION, captureData.fps, 1,
                                         NULL);
+            if (g2d_crop) capture_g2d_crop_pin_caps(caps);
             g_object_set(be.capsfilter, "caps", caps, NULL);
             gst_caps_unref(caps);
-            if(crop_en) ret = gst_element_link_many(be.appsrc, be.crop, be.imx_convert, be.capsfilter, be.queue2, be.appsink, NULL);
+            if(g2d_crop) ret = gst_element_link_many(be.appsrc, be.imx_convert, be.capsfilter, be.queue2, be.appsink, NULL);
+            else if(crop_en) ret = gst_element_link_many(be.appsrc, be.crop, be.imx_convert, be.capsfilter, be.queue2, be.appsink, NULL);
             // #152: 비-crop 은 카메라 형식 그대로 들어오므로 여기서 RGBx 로 바꾼다.
             else ret = gst_element_link_many(be.appsrc, be.imx_convert, be.capsfilter, be.queue2, be.appsink, NULL);
             break;
@@ -1645,6 +1755,15 @@ gboolean CaptureBin::init(guint8 ch)
         __LOG(LOG_CRIT, "[%s][%s:%d] capture queue_sink link err", CAP_LOG_KEY, _FILE_, __LINE__);
         return ret;
     }
+
+    // #156: 잘라낼 영역은 아래 be.crop 설정과 같은 절반이다(짝수 채널이 오른쪽).
+    if (g2d_crop &&
+        !g2d_crop_install(be.imx_convert, (captureData.ch % 2 == 0) ? (guint)cmdArg.width : 0,
+                          (guint)cmdArg.width, (guint)cmdArg.height, CAP_LOG_KEY, captureData.ch)) {
+        return 0;
+    }
+    // turbo 는 G2D 풀 버퍼가 그대로 appsink 까지 온다(JPEG 은 인코더가 낸 버퍼가 온다).
+    captureData.g2d_out = (g2d_crop && captureData.enc_type == CAP_ENC_TURBO);
 
     g_object_set(be.appsrc, "is-live", TRUE, NULL);
     g_object_set(be.appsrc, "format", GST_FORMAT_TIME, NULL);

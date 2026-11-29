@@ -132,6 +132,8 @@
 #define DEFAULT_CAPTURE_INSTANT 0
 /* turbo 캡처의 색차 샘플링: 444, 422, 420 (#153) */
 #define DEFAULT_CAPTURE_SUBSAMPLING 420
+// 두 채널 묶음의 채널 잘라내기를 G2D 에 맡긴다: 1=켬(기본), 0=videocrop 의 CPU 복사 (#156)
+#define DEFAULT_CAPTURE_G2D_CROP 1
 // [instant-snapshot] cap.instant modes
 #define CAP_INSTANT_OFF   0   // no probe; behavior identical to before the feature
 #define CAP_INSTANT_REF   1   // ref-hold: ~0 idle CPU, pins one shared G2D pool buffer

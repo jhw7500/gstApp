@@ -391,6 +391,7 @@ void ParserClass::init_arg(gchar *argv) {
   arg.cap.queue_size = DEFAULT_CAPTURE_QUEUE_SIZE;
   arg.cap.instant = DEFAULT_CAPTURE_INSTANT;
   arg.cap.subsampling = DEFAULT_CAPTURE_SUBSAMPLING;
+  arg.cap.g2d_crop = DEFAULT_CAPTURE_G2D_CROP;
   arg.tcp_en = FALSE;
   arg.tcp_port = DEFAULT_TCP_PORT;
 
@@ -608,6 +609,8 @@ gint ParserClass::json_parser(const gchar *path, const gchar *header) {
       json_get_bool(sobj, "response", &arg.cap.res_en);
       json_get_int(sobj, "instant", &arg.cap.instant);
       json_get_int(sobj, "subsampling", &arg.cap.subsampling);
+      // #156: 예전 설정 파일에는 없는 키다. 없으면 기본값(켬)을 조용히 쓴다.
+      json_object_get_bool_optional(sobj, "g2d_crop", &arg.cap.g2d_crop);
 
       arg.stream_en[STREAM_REC] = arg.cap.record_en;
       arg.stream_en[STREAM_RTSP] = arg.cap.rtsp_en;
@@ -898,6 +901,8 @@ gint ParserClass::arg_parser(int *argc, char **argv[]) {
        "instant-snapshot single capture: 0=off, 1=ref-hold(light), 2=deep-copy(safe), default(0)", "INT"},
       {"capsubsamp", 0, 0, G_OPTION_ARG_INT, &arg.cap.subsampling,
        "turbo capture chroma subsampling: 444, 422 or 420, default(420)", "INT"},
+      {"capg2dcrop", 0, 0, G_OPTION_ARG_INT, &arg.cap.g2d_crop,
+       "capture: G2D crops the channel out of a dual-wide frame: 1(default) or 0(videocrop CPU copy)", "INT"},
       {"capdir", 'I', 0, G_OPTION_ARG_STRING, &arg.cap.path,
        "save capture file to directory, default capture", "STRING"},
       {"etcp", 'C', 0, G_OPTION_ARG_INT, &arg.tcp_en,
@@ -1449,6 +1454,8 @@ gint ParserClass::check_arg() {
           DEFAULT_CAPTURE_SUBSAMPLING);
     arg.cap.subsampling = DEFAULT_CAPTURE_SUBSAMPLING;
   }
+  // 명령줄 정수로도 들어오므로 0/1 로 정리한다 (#156).
+  arg.cap.g2d_crop = arg.cap.g2d_crop ? TRUE : FALSE;
 
   if (arg.stream_en[STREAM_CAP]) {
     if (arg.cap.queue_size <= 0) {
@@ -1485,11 +1492,11 @@ gint ParserClass::check_arg() {
     __LOG(LOG_NOTICE,
           "[%s][%s:%d] capEnc:%s, MaxCnt:%d, res_en:%d, dir:%s, path:%s, "
           "delay:%d, timeout:%d, padding:%d, quality:%d, queue_size:%d, "
-          "subsampling:%d",
+          "subsampling:%d, g2d_crop:%d",
           LOG_KEY, _FILE_, __LINE__, arg.cap.encoder, arg.cap.maxCnt,
           arg.cap.res_en, arg.cap.dir ? arg.cap.dir : "(null)", arg.cap.path,
           arg.cap.delay, arg.cap.timeout, arg.cap.padding, arg.cap.quality,
-          arg.cap.queue_size, arg.cap.subsampling);
+          arg.cap.queue_size, arg.cap.subsampling, arg.cap.g2d_crop);
   }
 
   gint total_fps = 0;
