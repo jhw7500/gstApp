@@ -119,7 +119,7 @@ $(OUTPUT)/testMax9296Controls : test/test_max9296Controls.cpp \
 $(OUTPUT) $(OBJ) :
 	mkdir -p $@
 
-videoBin.o : videoBin.cpp videoBin.h max9296Controls.h
+videoBin.o : videoBin.cpp videoBin.h max9296Controls.h g2dCrop.h
 	$(CXX) $(CXXFLAGS) -c videoBin.cpp
 
 recordBin.o : recordBin.cpp recordBin.h
@@ -167,7 +167,7 @@ audioBin.o : audioBin.cpp audioBin.h
 ipc.o : ipc.cpp ipc.h
 	$(CXX) $(CXXFLAGS) -c ipc.cpp
 
-encoderBin.o : encoderBin.cpp encoderBin.h encoderStat.h
+encoderBin.o : encoderBin.cpp encoderBin.h encoderStat.h g2dCrop.h
 	$(CXX) $(CXXFLAGS) -c encoderBin.cpp
 
 encoderStat.o : encoderStat.cpp encoderStat.h

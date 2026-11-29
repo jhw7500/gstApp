@@ -347,6 +347,7 @@ void ParserClass::init_arg(gchar *argv) {
   arg.stream_en[STREAM_RTSP] = TRUE;
   arg.stream_en[STREAM_CAP] = FALSE;
   arg.dual_enc = FALSE;
+  arg.g2d_crop = DEFAULT_G2D_CROP;
   arg.wdt_timeout_long = DEFAULT_WDT_TIMEOUT_LONG;
   arg.wdt_timeout_short = DEFAULT_WDT_TIMEOUT_SHORT;
   arg.srt_en = FALSE;
@@ -560,6 +561,8 @@ gint ParserClass::json_parser(const gchar *path, const gchar *header) {
     json_get_int(hobj, "cam_height", &arg.height);
     json_get_int(hobj, "recording_time", &arg.duration);
     json_get_int(hobj, "log_level", &arg.log_level);
+    // 예전 설정 파일에는 이 키가 없다. 없으면 기본값(켬)이고 오류가 아니다 (#157).
+    json_object_get_bool_optional(hobj, "g2d_crop", &arg.g2d_crop);
     json_get_int(hobj, "debug_level", &arg.dbg_level);
     json_get_int(hobj, "fps", &arg.main_fps[CSI_1]);
     json_get_int(hobj, "fps", &arg.main_fps[CSI_2]);
@@ -956,6 +959,8 @@ gint ParserClass::arg_parser(int *argc, char **argv[]) {
        "ipc message id, default(0x65)", "INT"},
       {"dual_enc", 'U', 0, G_OPTION_ARG_INT, &arg.dual_enc,
        "dual encoder, default(FALSE)", "INT"},
+      {"g2dcrop", 0, 0, G_OPTION_ARG_INT, &arg.g2d_crop,
+       "encoder-bin channel crop: 1 = by G2D, 0 = by videocrop (CPU copy), default(1)", "INT"},
       {"evrate", 'V', 0, G_OPTION_ARG_INT, &arg.videorate_en,
        "videorate enable, default(TRUE)", "INT"},
       {"wdt_l", 'B', 0, G_OPTION_ARG_INT, &arg.wdt_timeout_long,
@@ -1238,11 +1243,11 @@ gint ParserClass::check_arg() {
   __LOG(LOG_NOTICE,
         "[%s][%s:%d] chEn:0x%x, recEn:%d, rtspEn:%d, capEn:%d, audoEn:%d, "
         "dualEn:%d, inputEn:%d, overlayEn:%d tcpEn:%d, tcpPort:%d, ipc_en:%d, "
-        "ipc_mid:%d",
+        "ipc_mid:%d, g2dCrop:%d",
         LOG_KEY, _FILE_, __LINE__, arg.ch_enable, arg.stream_en[STREAM_REC],
         arg.stream_en[STREAM_RTSP], arg.stream_en[STREAM_CAP], arg.audio_en,
         arg.dual_enc, arg.input_en, arg.overlay_en, arg.tcp_en, arg.tcp_port,
-        arg.ipc_en, arg.ipc_mid);
+        arg.ipc_en, arg.ipc_mid, arg.g2d_crop);
 
   for (gint csi = 0; csi < MAX_VIDEO_SRC; csi++) {
     const guint configured_dz = arg.dz[csi];
@@ -1456,6 +1461,7 @@ gint ParserClass::check_arg() {
   }
   // 명령줄 정수로도 들어오므로 0/1 로 정리한다 (#156).
   arg.cap.g2d_crop = arg.cap.g2d_crop ? TRUE : FALSE;
+  arg.g2d_crop = arg.g2d_crop ? TRUE : FALSE;   // (#157)
 
   if (arg.stream_en[STREAM_CAP]) {
     if (arg.cap.queue_size <= 0) {

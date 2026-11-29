@@ -12,6 +12,7 @@
 
 #include "encoderBin.h"
 #include "encoderStat.h"
+#include "g2dCrop.h"
 #include <gst/video/video.h>
 
 static GstPadProbeReturn
@@ -1100,6 +1101,9 @@ gboolean EncoderBin::init(guint8 ch)
 {
     gboolean ret = 0;
     gboolean crop_en = cmdArg.crop_en[ch/2];
+    // #157: 두 채널 묶음에서 채널을 떼어 내는 일을 videocrop(CPU 복사) 대신 G2D 가 한다.
+    // 설정 VHL_CAM.g2d_crop(기본 켬)이 꺼져 있거나 글자 덧씌우기·인코더 분리 구성이면 지금 방식 그대로다.
+    const gboolean g2d_crop = g2d_crop_encoder_enabled(ch/2);
     encData.ch = ch;
     //sinkPad = NULL;
     __LOG(LOG_INFO, "[GST][%s:%d] %s ch : %d, crop %s", _FILE_, __LINE__, __FUNCTION__, ch, crop_en? "enable":"disable");
@@ -1148,6 +1152,13 @@ gboolean EncoderBin::init(guint8 ch)
         else
             ret = gst_element_link_many(re.queue, re.overlay, re.convert, re.capsfilter, re.enc, re.tee, NULL);
     }
+    else if(g2d_crop) {
+        // videocrop 없이: 잘라낼 영역은 g2d_crop_install() 의 프로브가 붙이고 G2D 가 잘라낸다.
+        if (cmdArg.videorate_en)
+            ret = gst_element_link_many(re.queue, re.convert, re.rate, re.capsfilter, re.enc, re.tee, NULL);
+        else
+            ret = gst_element_link_many(re.queue, re.convert, re.capsfilter, re.enc, re.tee, NULL);
+    }
     else if(crop_en) {
         //ret = gst_element_link_many(re.queue, re.crop, re.convert, re.rate, re.capsfilter, re.enc, re.parse, re.tee, NULL);
         if (cmdArg.videorate_en)
@@ -1177,7 +1188,9 @@ gboolean EncoderBin::init(guint8 ch)
      * 환경변수로만 설치된다. 모든 지점은 순서 의존 PTS hash와 요약 통계를
      * 남겨 프레임별 syslog가 측정에 주는 영향을 피한다. */
     install_channel_sync_trace(re.queue, "sink", ch, "branch_in", FALSE);
-    if (crop_en)
+    if (g2d_crop)
+        install_channel_sync_trace(re.convert, "src", ch, "crop_out", FALSE);
+    else if (crop_en)
         install_channel_sync_trace(re.crop, "src", ch, "crop_out", FALSE);
     if (cmdArg.videorate_en) {
         install_channel_sync_trace(re.rate, "sink", ch, "rate_in", FALSE);
@@ -1203,8 +1216,21 @@ gboolean EncoderBin::init(guint8 ch)
                                         "framerate", GST_TYPE_FRACTION, enc_fps, 1,
                                         NULL);
 
+    // #157: videocrop 이 없으면 G2D 출력 크기를 여기서 한 채널 크기로 정한다. 화소 비율도 1:1 로 고정한다.
+    if (g2d_crop)
+        gst_caps_set_simple(caps, "width", G_TYPE_INT, (gint)cmdArg.width, "height", G_TYPE_INT, (gint)cmdArg.height,
+                            "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, NULL);
+
     g_object_set(re.capsfilter, "caps", caps, NULL);
     gst_caps_unref(caps);
+
+    // 잘라낼 절반은 아래 videocrop 설정과 같다(짝수 채널 = 오른쪽 절반).
+    if (g2d_crop &&
+        !g2d_crop_install(re.convert, (ch % 2 == 0) ? (guint)cmdArg.width : 0,
+                          (guint)cmdArg.width, (guint)cmdArg.height, "GST", ch)) {
+        __LOG(LOG_CRIT, "[GST][%s:%d] ch%d g2d crop install err", _FILE_, __LINE__, ch);
+        return FALSE;
+    }
 
     if (ch % 2 == 0)
         g_object_set(re.crop, "top", 0, "bottom", 0, "left", cmdArg.width, "right", 0, NULL);

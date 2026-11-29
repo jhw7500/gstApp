@@ -242,3 +242,9 @@ gboolean g2d_crop_install(GstElement *convert, guint x, guint width, guint heigh
     gst_object_unref(src);
     return TRUE;
 }
+
+gboolean g2d_crop_encoder_enabled(guint pair)
+{
+    if (pair >= G_N_ELEMENTS(cmdArg.crop_en)) return FALSE;
+    return cmdArg.crop_en[pair] && cmdArg.g2d_crop && !cmdArg.overlay_en && !cmdArg.dual_enc;
+}
