@@ -41,10 +41,12 @@ typedef struct _CaptureRequest {
     std::atomic<bool> responseSent;  // Atomic for thread-safe callback prevention
     std::atomic<bool> timed_out;  // Skip pending I/O after timeout
     std::atomic<gint> droppedCnt;  // Dropped frames during this request (queue full, etc.)
+    std::atomic<gint> g2dZeroCopyCnt;  // G2D 가 잘라낸 표본을 복사 없이 넘긴 장수 (#156)
+    std::atomic<gint> g2dCopyCnt;      // 앞 표본이 처리 중이라 복사해서 넘긴 장수 (#156)
 
     _CaptureRequest() : maxCnt(0), filePath(NULL), userData(NULL), mode(0),
                         captureCnt(0), startTime(0), timeoutMs(0), responseSent(false),
-                        timed_out(false), droppedCnt(0) {}
+                        timed_out(false), droppedCnt(0), g2dZeroCopyCnt(0), g2dCopyCnt(0) {}
     ~_CaptureRequest() { if(filePath) g_free(filePath); }
 } CaptureRequest;
 
@@ -67,6 +69,8 @@ typedef struct _CaptureData
     gint subsamp;   // turbo: TJSAMP_* (cap.subsampling 444/422/420 에서 변환, #153)
     gboolean crop_en;   // 이 채널의 묶음에서 두 채널을 다 켰는가 (init 에서 설정)
     gint src_caps_set;  // 비-crop: appsrc 캡스를 실제 스트림 캡스로 맞췄는가 (g_atomic_int, #152)
+    gboolean g2d_out;   // G2D 가 잘라낸 버퍼가 이 채널의 appsink 로 온다 (init 에서 설정, #156)
+    gint g2d_zc_busy;   // 복사 없이 넘긴 G2D 표본을 작업이 쥐고 있는가 (g_atomic_int, #156)
     // Async capture support
     GAsyncQueue *task_queue;
     GThread *worker_thread;

@@ -8,6 +8,8 @@
 #     2) videocrop 이 없으므로 출력 크기·형식·화소 비율을 capsfilter 가 고정해야 한다.
 #     3) 원본 버퍼는 G2D 가 출력을 낸 직후에 놓아야 한다. 먼저 놓으면 풀이 버퍼를 버리고,
 #        다음 프레임까지 쥐면 3개뿐인 풀을 붙잡는다.
+#     4) 압축이 밀릴 때 G2D 출력 버퍼를 계속 쥐면 G2D 가 멈추고 녹화 입력까지 느려진다.
+#        앞 표본이 처리 중이면 복사해서 넘겨야 한다.
 #
 # 무엇을 검사하지 않나
 #   이것은 소스 문자열 판정이다. 실제로 잘린 화면이 맞는지와 CPU 가 주는지는 보드 시험이 본다.
@@ -134,6 +136,39 @@ if 'g2d_crop_drop_held(gc);' not in drop:
 check = body_of(helper, 'static void g2d_crop_check_first(')
 if 'LOG_ERR' not in check or 'g2d crop check FAILED' not in check:
     fail('first-frame check must log an error when the output is not the cropped channel')
+
+# 4) 압축이 밀릴 때: 앞 표본을 작업이 쥐고 있으면 복사해서 넘기고 G2D 버퍼를 바로 놓는다.
+#    G2D 출력 풀이 바닥나면 묶음 버퍼가 캡처 쪽에 쌓여 녹화 입력이 캡처 속도로 떨어진다(보드에서 확인).
+detach = squash(body_of(capture, 'static GstSample *capture_g2d_detach_if_busy('))
+if 'if(g_atomic_int_compare_and_exchange(&info->g2d_zc_busy,0,1)){*zero_copy=TRUE;returnsample;}' not in detach:
+    fail('detach must pass a sample through without a copy only when no zero-copy sample is held')
+if 'gst_buffer_copy_deep(src)' not in detach or 'gst_sample_unref(sample);returndetached;' not in detach:
+    fail('detach must deep-copy and release the pooled sample when one is already held')
+if 'qdata' in detach or 'weak_ref' in detach:
+    fail('appsink reuses one sample object: do not track the hold with a destroy notify on the sample')
+release = squash(body_of(capture, 'static void capture_task_release_sample('))
+if 'gst_sample_unref(task->sample);' not in release or 'g_atomic_int_set(&task->info->g2d_zc_busy,0);' not in release:
+    fail('capture_task_release_sample must drop the sample and clear the held mark')
+all_code = squash(capture)
+if all_code.count('gst_sample_unref(task->sample)') != 1:
+    fail('every task discard must go through capture_task_release_sample (found a direct unref of task->sample)')
+if all_code.count('capture_task_release_sample(task);') != 3:
+    fail('expected the three task discard sites (timed-out task, finished task, queue flush) to use the helper')
+to_file = squash(body_of(capture, 'static GstFlowReturn on_new_sample_to_file('))
+lock_at = to_file.find('std::lock_guard<std::mutex>lock(*info->queue_mutex);')
+call_at = to_file.find('sample=capture_g2d_detach_if_busy(info,sample,&g2d_zero_copy);')
+if call_at < 0 or lock_at < 0 or call_at > lock_at:
+    fail('the copy decision must run before queue_mutex is taken (an 8 MB copy under the lock stalls requests)')
+if 'if(info->g2d_out){GstSample*pulled=sample;' not in to_file:
+    fail('the copy rule must apply only when G2D pool buffers reach this appsink')
+if 'task->g2d_zero_copy=g2d_zero_copy;' not in to_file:
+    fail('the task must record that it holds the zero-copy sample')
+if 'gst_sample_unref(sample);if(g2d_zero_copy)g_atomic_int_set(&info->g2d_zc_busy,0);' not in to_file:
+    fail('a sample dropped without a task must clear the held mark')
+if 'captureData.g2d_out=(g2d_crop&&captureData.enc_type==CAP_ENC_TURBO);' not in init:
+    fail('g2d_out must be set only for the turbo G2D crop link (JPEG hands encoder output to the appsink)')
+if 'captureData.g2d_out=FALSE;g_atomic_int_set(&captureData.g2d_zc_busy,0);' not in init:
+    fail('init must reset g2d_out and the held mark')
 
 print('capture g2d crop source contract: OK')
 PY

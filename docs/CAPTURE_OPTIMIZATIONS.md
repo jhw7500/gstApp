@@ -212,11 +212,21 @@ The double-width buffers come from a pool of three that recording, RTSP and capt
 - Holding it until the next frame pins a pool buffer, and capture has no next frame while no request is pending.
 - So the sink probe keeps the original and the probe on the G2D source pad releases it. `GstBaseTransform` drops its input (the wrapped copy) before it pushes the output, so by then the memory is no longer shared and the pool reuses the buffer.
 
+### When compression falls behind
+The G2D element takes its output buffers from its own pool of three and waits when all three are in use. A turbo sample is one of those buffers, and the capture worker keeps it until the picture is compressed and written. If the worker is slower than the frame rate, handing every sample over as it is would empty that pool; G2D would wait, the double-width buffers would pile up on the capture side, and recording, which shares them, would be throttled to the capture worker's rate (measured before this rule was added: recording input 30 fps down to 18 fps with the board 30% idle).
+
+So `on_new_sample_to_file()` hands a sample over without a copy only when no earlier zero-copy sample of that channel is still held by the task queue or the worker. Otherwise it deep-copies the picture into ordinary memory and releases the G2D buffer at once.
+
+- Not behind: no copy, as measured below.
+- Behind: one copy per frame, about what `videocrop` cost, and the backlog behaves as it did with `videocrop`: the task queue grows to `capture.queue_size` (30) and further frames are dropped.
+- Every place that discards a task goes through `capture_task_release_sample()`, which clears the "held" mark. A mark that stayed set would make the channel copy every frame from then on.
+- Each request logs `g2d crop samples: zero-copy N, copied M`, at notice level when `M` is above zero and at info level otherwise.
+
 ### First-frame check
 G2D honouring the crop meta is behaviour observed on this BSP, not a documented contract. If it were ignored, G2D would squeeze the whole double-width frame into one channel's size without any error. On the first output frame the helper therefore compares 64 sample pixels with the source region and logs `g2d crop check ok` or, at error level, `g2d crop check FAILED`.
 
-### Measured (2026-11-29, one board, this implementation)
-1920x1080, four channels in two dual-wide pairs, 10 fps per channel, every frame captured, quality 85, 4:2:0, recording and RTSP off. A capture request is limited to about 5 seconds, so the CPU was sampled in 3-second windows inside 45-frame requests (40 frames for JPEG) sent to the four channels 0.3 seconds apart. Turbo has 10 windows per row, taken in the order off, on, on, off; JPEG has 2 windows per row.
+### Measured, capture only (2026-11-29, one board)
+1920x1080, four channels in two dual-wide pairs, 10 fps per channel, every frame captured, quality 85, 4:2:0, recording and RTSP off. A capture request is limited to about 5 seconds, so the CPU was sampled in 3-second windows inside 45-frame requests (40 frames for JPEG) sent to the four channels 0.3 seconds apart. Turbo has 10 windows per row, taken in the order off, on, on, off; JPEG has 2 windows per row. These rows were measured before the rule in "When compression falls behind" was added; with the rule the turbo `true` case measured 138.0% (135.1-140.3, 5 windows), with all frames saved and no copy logged.
 
 | Encoder | `g2d_crop` | gstApp CPU (one core = 100%) | Board CPU (four cores = 100%) |
 |---|---|---|---|
@@ -232,13 +242,31 @@ G2D honouring the crop meta is behaviour observed on this BSP, not a documented 
 - Raw with `g2d_crop` on keeps its 8,294,400-byte files, and one channel per pair captures as before.
 - The first-frame check does catch a wrong crop: a build changed to attach the other half's region logged `g2d crop check FAILED` on all four channels (45 to 54 of 64 sample pixels differed).
 
+### Measured with recording on (2026-11-30, one board, with the backlog rule)
+1920x1080, recording on, RTSP off, turbo capture of every frame in 4.5-second requests, five requests per run, scene brightened through the ISP. "Recording input" is the frame rate entering each recording encoder during the capture requests, from the encoder statistics the application logs every five seconds.
+
+| Case | `g2d_crop` | Recording input | gstApp CPU (one core = 100%) | Board CPU (four cores = 100%) | Capture frames saved |
+|---|---|---|---|---|---|
+| 15 fps, four channels, 4:2:0 | `false` | 14.8-15.0 fps | 303.0% | 84.4% | 335 of 335 per channel |
+| 15 fps, four channels, 4:2:0 | `true` | 15.0 fps | 275.4% | 77.6% | 335 of 335 per channel |
+| 30 fps, one pair, 4:4:4 (capture behind, board not full) | `false` | 28.8-30.0 fps | 296.0-296.6% | 82.3-82.6% | 424-441 of 675 per channel |
+| 30 fps, one pair, 4:4:4 (capture behind, board not full) | `true` | 28.6-29.4 fps | 300.4% | 84.8% | 428-429 of 675 per channel |
+| 30 fps, four channels, 4:2:0 (board full) | `false` | 17.6 fps (three runs: 17.5, 17.6, 17.8) | 349-354% | 98-99% | 1,225-1,254 of 2,700 |
+| 30 fps, four channels, 4:2:0 (board full) | `true` | 16.4 fps (three runs: 16.5, 16.2, 16.4) | 342-345% | 99% | 1,297-1,339 of 2,700 |
+
+- At 15 fps the worker keeps up: 63 to 66 of the 67 frames of each request went through without a copy.
+- In the one-pair case the worker cannot keep up (about 18 frames a second against 30). Without the backlog rule the same case gave a recording input of 18.4-18.8 fps with `true` (two runs); with the rule it stays where `false` is. Most frames are copied there (7-8 without a copy, 108-111 copied per request).
+- With the board full, recording loses almost half its input in both settings, and `true` is about 1.2 fps (7%) lower than `false`. In that state every frame is cropped by G2D and then copied, which is slightly more work than the `videocrop` copy alone.
+- Recorded frames were checked for shifted lines in the 30 fps runs (720 frames per checked channel, against a still scene): none in either setting.
+
 ### Changes
 - `g2dCrop.h`, `g2dCrop.cpp`: the pad-probe helper (also meant for the recording path, issue #157)
 - `parser.h`: `DEFAULT_CAPTURE_G2D_CROP`
 - `parser.cpp`: JSON key, `--capg2dcrop`, normalisation in `check_arg()`
-- `captureBin.cpp`: link selection, caps pinning, helper installation
+- `captureBin.cpp`: link selection, caps pinning, helper installation, the copy rule for a backlog (`capture_g2d_detach_if_busy`, `capture_task_release_sample`)
+- `captureBin.h`: per-channel `g2d_out` and held mark, per-request zero-copy and copy counts
 - `test/test_parser_config.cpp`: default, JSON true/false/0, wrong type, command-line normalisation
-- `test/run-capture-g2d-crop-source-check.sh`: link shape, caps pinning, crop half, buffer release order
+- `test/run-capture-g2d-crop-source-check.sh`: link shape, caps pinning, crop half, buffer release order, the backlog rule
 
 ## Testing Checklist
 
