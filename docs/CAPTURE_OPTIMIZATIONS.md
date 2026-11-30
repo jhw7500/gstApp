@@ -163,7 +163,8 @@ The turbo encoder always compressed with 4:4:4 (`TJSAMP_444`). The camera delive
 ### Solution
 `VHL_CAM.capture.subsampling` (JSON integer) or `--capsubsamp` selects `444`, `422` or `420`.
 
-- **The default is `420`.** Before issue #153 the value was fixed at 4:4:4. Set `444` to keep the previous output.
+- **The default is `444`**, the output the turbo encoder had before the key existed, so a configuration that does not carry the key keeps its capture output. Issue #153 introduced the key with `420` as the default; issue #160 returned the default to `444`.
+- Set `422` or `420` to spend less CPU on capture (see the table below).
 - Any other value logs a warning and falls back to the default.
 - Like the other capture keys, the JSON value is read only when `capture.enable` is true.
 - It applies to the turbo encoder only.

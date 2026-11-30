@@ -573,8 +573,8 @@ static void test_out_of_range_split_sec_falls_back_to_default(void)
     }
 }
 
-/* 이슈 #153 — turbo 캡처의 색차 샘플링. 기본값은 420 이고 444/422/420 만 받는다. */
-static void test_capture_subsampling_defaults_to_420_and_rejects_other_values(void)
+/* 이슈 #153, #160 — turbo 캡처의 색차 샘플링. 기본값은 444 이고 444/422/420 만 받는다. */
+static void test_capture_subsampling_defaults_to_444_and_rejects_other_values(void)
 {
     gchar appname[] = "gstApp";
     const struct { gint in; gint want; } cases[] = {
@@ -584,11 +584,11 @@ static void test_capture_subsampling_defaults_to_420_and_rejects_other_values(vo
     };
     guint i;
 
-    CHECK(DEFAULT_CAPTURE_SUBSAMPLING == 420);
+    CHECK(DEFAULT_CAPTURE_SUBSAMPLING == 444);
     {
         ParserClass parser;
         parser.init_arg(appname);
-        CHECK(parser.arg.cap.subsampling == 420);
+        CHECK(parser.arg.cap.subsampling == 444);
     }
 
     for (i = 0; i < G_N_ELEMENTS(cases); i++) {
@@ -937,7 +937,7 @@ int main(void)
     test_wrong_typed_bool_leaves_destination_untouched();
     test_array_in_scalar_slot_leaves_destination_untouched();
     test_integer_zero_one_still_accepted_for_bool();
-    test_capture_subsampling_defaults_to_420_and_rejects_other_values();
+    test_capture_subsampling_defaults_to_444_and_rejects_other_values();
     test_capture_subsampling_is_read_from_runtime_json();
     test_capture_g2d_crop_defaults_on_and_is_read_from_runtime_json();
     test_encoder_g2d_crop_defaults_on_and_is_read_from_runtime_json();

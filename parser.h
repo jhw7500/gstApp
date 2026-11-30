@@ -130,8 +130,8 @@
 #define DEFAULT_CAPTURE_QUALITY 85
 #define DEFAULT_CAPTURE_QUEUE_SIZE 30
 #define DEFAULT_CAPTURE_INSTANT 0
-/* turbo 캡처의 색차 샘플링: 444, 422, 420 (#153) */
-#define DEFAULT_CAPTURE_SUBSAMPLING 420
+/* turbo 캡처의 색차 샘플링: 444, 422, 420 (#153). 기본은 키가 생기기 전과 같은 444 다 (#160) */
+#define DEFAULT_CAPTURE_SUBSAMPLING 444
 // 두 채널 묶음의 채널 잘라내기를 G2D 에 맡긴다: 1=켬(기본), 0=videocrop 의 CPU 복사 (#156)
 #define DEFAULT_CAPTURE_G2D_CROP 1
 #define DEFAULT_G2D_CROP 1   // 녹화·스트리밍 인코더 묶음의 채널 잘라내기를 G2D 가 한다 (#157)
