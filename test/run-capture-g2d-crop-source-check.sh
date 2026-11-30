@@ -10,6 +10,8 @@
 #        다음 프레임까지 쥐면 3개뿐인 풀을 붙잡는다.
 #     4) 압축이 밀릴 때 G2D 출력 버퍼를 계속 쥐면 G2D 가 멈추고 녹화 입력까지 느려진다.
 #        앞 표본이 처리 중이면 복사해서 넘겨야 한다.
+#     5) 직접 압축(#158)은 이 연결을 그대로 쓰고, 켜졌을 때만 변환 앞 분기·RGB16 캡스·YUY2 압축이 붙는다.
+#        판정은 capture_direct_yuv_enabled() 한 곳이고, libjpeg 없이 TurboJPEG 만 쓴다.
 #
 # 무엇을 검사하지 않나
 #   이것은 소스 문자열 판정이다. 실제로 잘린 화면이 맞는지와 CPU 가 주는지는 보드 시험이 본다.
@@ -184,6 +186,89 @@ if all_code.count('capture_g2d_report_request(') != 3:
     fail('expected the report helper to be defined once and called from the DONE and TIMEOUT paths')
 if all_code.count('g2dcropsamples:') != 1:
     fail('the per-request counts line must exist only inside capture_g2d_report_request')
+
+# 5) #158 직접 압축.
+video = without_comments(Path('videoBin.cpp').read_text())
+parser_s = squash(parser)
+if not re.search(r'#define\s+DEFAULT_CAPTURE_DIRECT_YUV\s+0\b', parser_h):
+    fail('DEFAULT_CAPTURE_DIRECT_YUV must be 0 (default off)')
+if ('arg.cap.direct_yuv=DEFAULT_CAPTURE_DIRECT_YUV;' not in parser_s
+        or 'json_object_get_bool_optional(sobj,"direct_yuv",&arg.cap.direct_yuv);' not in parser_s):
+    fail('capture.direct_yuv must default from DEFAULT_CAPTURE_DIRECT_YUV and use the optional bool accessor')
+if ('{"capdirectyuv",0,0,G_OPTION_ARG_INT,&arg.cap.direct_yuv,' not in parser_s
+        or 'arg.cap.direct_yuv=arg.cap.direct_yuv?TRUE:FALSE;' not in parser_s):
+    fail('--capdirectyuv must exist and check_arg() must normalise it to 0/1')
+
+# 판정은 한 곳이다. 조건: 키, 캡처 켬, 묶음의 두 채널, turbo(캡처 묶음과 같은 비교), capture.g2d_crop, 즉시 캡처 끔.
+decide = squash(body_of(helper, 'gboolean capture_direct_yuv_enabled('))
+turbo_test = ('g_strcmp0(cmdArg.cap.encoder,"turbo")==0||g_strcmp0(cmdArg.cap.encoder,"turbojpeg")==0||'
+              'g_strcmp0(cmdArg.cap.encoder,"turbojpg")==0')
+for needle, what in (
+        ('if(!cmdArg.cap.direct_yuv)returnFALSE;', 'the config key'),
+        ('if(!cmdArg.stream_en[STREAM_CAP])why=', 'capture on'),
+        ('if(pair>=G_N_ELEMENTS(cmdArg.crop_en)||!cmdArg.crop_en[pair])why=', 'both channels of the pair'),
+        ('if(!(' + turbo_test + '))why=', 'the turbo encoder'),
+        ('if(!cmdArg.cap.g2d_crop)why=', 'capture.g2d_crop on'),
+        ('if(cmdArg.cap.instant==CAP_INSTANT_REF||cmdArg.cap.instant==CAP_INSTANT_COPY)why=', 'instant capture off'),
+        ('returnwhy==NULL;', 'every condition (TRUE only when none failed)')):
+    if needle not in decide:
+        fail(f'capture_direct_yuv_enabled must require {what}')
+if ('elseif(' + turbo_test + '){captureData.enc_type=CAP_ENC_TURBO;') not in init:
+    fail('capture_direct_yuv_enabled must use the same turbo test CaptureBin::init uses for CAP_ENC_TURBO')
+if 'constgbooleandirect_yuv=capture_direct_yuv_enabled(ch/2,&direct_yuv_off);captureData.direct_yuv=direct_yuv;' not in init:
+    fail('CaptureBin::init must take the decision from capture_direct_yuv_enabled(ch/2, ...)')
+for name, text in (('captureBin.cpp', capture), ('videoBin.cpp', video)):
+    if 'cmdArg.cap.direct_yuv' in text:
+        fail(f'{name} must ask capture_direct_yuv_enabled() instead of reading cmdArg.cap.direct_yuv')
+
+# 캡처 묶음: 4:4:4 요청은 4:2:2 로, RGB16 은 켜졌을 때의 두 곳(출력 capsfilter, appsrc 캡스)에만.
+if 'if(direct_yuv&&captureData.subsamp==TJSAMP_444){captureData.subsamp=TJSAMP_422;' not in init:
+    fail('with direct_yuv a 444 request must be stored as 4:2:2')
+turbo_case = re.search(r'caseCAP_ENC_TURBO:(.*?)break;', init)
+if not turbo_case or ('if(g2d_crop)capture_g2d_crop_pin_caps(caps);'
+                      'if(direct_yuv)gst_caps_set_simple(caps,"format",G_TYPE_STRING,"RGB16",NULL);'
+                      'g_object_set(be.capsfilter,"caps",caps,NULL);') not in turbo_case.group(1):
+    fail('TURBO capsfilter must switch to RGB16 only when direct_yuv is on, after the RGBx pin')
+if all_code.count('"RGB16"') != 2:
+    fail('RGB16 must appear only in the direct_yuv capsfilter and the direct_yuv appsrc caps')
+comp = squash(body_of(capture, 'unsigned char *compress_frame_to_jpeg('))
+if not comp.startswith('{if(info->direct_yuv)returncompress_yuy2_to_jpeg(sample,jpeg_size,info);'):
+    fail('compress_frame_to_jpeg must hand only direct_yuv samples to the YUY2 compressor, before the RGBx path')
+# 로그: 키가 켜져 있으면 채널마다 init 에서 NOTICE 한 줄(켬 / 444 를 4:2:2 로 / 무시와 이유). 압축은 오류만.
+for needle, what in (
+        ('captureData.subsamp=TJSAMP_422;__LOG(LOG_NOTICE,', 'the 444 notice'),
+        ('}elseif(direct_yuv){__LOG(LOG_NOTICE,', 'the ON notice'),
+        ('}elseif(direct_yuv_off){__LOG(LOG_NOTICE,', 'the ignored-with-reason notice')):
+    if needle not in init:
+        fail(f'CaptureBin::init must log {what} once per channel')
+if re.search(r'LOG_(NOTICE|INFO|WARNING|DEBUG)', body_of(capture, 'static unsigned char *compress_yuy2_to_jpeg(')):
+    fail('the per-frame YUY2 compressor must log errors only')
+
+# 영상 묶음: 변환 앞 분기(teeRaw)는 판정이 참인 묶음에만 있고, 캡처 패드만 거기서 받는다.
+build = squash(body_of(video, 'gboolean VideoBin::build('))
+if ('constgbooleandirect_yuv=capture_direct_yuv_enabled(csiNum,NULL);'
+        'be.teeRaw=direct_yuv?gst_element_factory_make("tee","teeRaw"):NULL;') not in build:
+    fail('teeRaw must be created only when capture_direct_yuv_enabled() is true for the pair')
+if squash(video).count('"teeRaw"') != 1:
+    fail('teeRaw must have exactly one creation site')
+if ('if(direct_yuv)ret=gst_element_link_many(be.src,be.watchdog,be.teeRaw,be.convert,be.capsfilter,be.teeCrop,NULL);'
+        'elseret=gst_element_link_many(be.src,be.watchdog,be.convert,be.capsfilter,be.teeCrop,NULL);') not in build:
+    fail('the dual-wide main link must put teeRaw before the converter only for direct_yuv and keep the old link otherwise')
+cap_pad = squash(body_of(video, 'gboolean VideoBin::addBinCaptureSrcPad('))
+if ('GstElement*capture_tee=capture_direct_yuv_enabled(ch/2,NULL)?be.teeRaw:be.teeCrop;' not in cap_pad
+        or 'gst_element_get_request_pad(capture_tee,"src_%u")' not in cap_pad):
+    fail('the capture pad must come from teeRaw only for direct_yuv pairs')
+if (squash(video).count('gst_element_get_request_pad(be.teeCrop,"src_%u")') != 2
+        or 'gst_element_get_request_pad(be.teeRaw' in squash(video)):
+    fail('recording and RTSP pads must stay on teeCrop (after the converter)')
+
+# libjpeg 없이 TurboJPEG 만 쓴다.
+for path in sorted(Path('.').glob('*.cpp')) + sorted(Path('.').glob('*.h')):
+    if re.search(r'#\s*include\s*[<"]jpeglib\.h[>"]', path.read_text(errors='replace')):
+        fail(f'{path}: must not use the libjpeg API (#158 compresses with tjCompressFromYUVPlanes)')
+for name in ('Makefile', 'make-for-imx8'):
+    if re.search(r'-ljpeg\b', Path(name).read_text()):
+        fail(f'{name}: must not link -ljpeg (#158 uses TurboJPEG only)')
 
 print('capture g2d crop source contract: OK')
 PY

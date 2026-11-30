@@ -24,6 +24,9 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <string.h>
+#ifdef __aarch64__
+#include <arm_neon.h>
+#endif
 
 static gboolean init_compressor(CaptureData *info) {
     if (!info->tjCompressor) {
@@ -68,7 +71,170 @@ static int capture_subsampling_to_tjsamp(gint subsampling)
     }
 }
 
+// #158: YUY2 한 줄을 밝기·색차 평면의 한 줄씩으로 푼다(cw = 한 줄의 색차 개수 = 폭 / 2).
+static inline void capture_yuy2_row(const guint8 *p, gint cw, guint8 *y, guint8 *u, guint8 *v)
+{
+    gint x = 0;
+#ifdef __aarch64__
+    for (; x + 16 <= cw; x += 16) {
+        uint8x16x4_t q = vld4q_u8(p + 4 * x);   // 0 = 짝수 화소 Y, 1 = U, 2 = 홀수 화소 Y, 3 = V
+        uint8x16x2_t yy = {{q.val[0], q.val[2]}};
+        vst2q_u8(y + 2 * x, yy);
+        vst1q_u8(u + x, q.val[1]);
+        vst1q_u8(v + x, q.val[3]);
+    }
+#endif
+    for (; x < cw; x++) {
+        y[2 * x] = p[4 * x];
+        u[x] = p[4 * x + 1];
+        y[2 * x + 1] = p[4 * x + 2];
+        v[x] = p[4 * x + 3];
+    }
+}
+
+// #158: YUY2 두 줄을 풀면서 색차는 두 줄의 반올림 평균으로 한 줄을 만든다(4:2:0).
+static inline void capture_yuy2_rows_420(const guint8 *p0, const guint8 *p1, gint cw,
+                                         guint8 *y0, guint8 *y1, guint8 *u, guint8 *v)
+{
+    gint x = 0;
+#ifdef __aarch64__
+    for (; x + 16 <= cw; x += 16) {
+        uint8x16x4_t a = vld4q_u8(p0 + 4 * x), b = vld4q_u8(p1 + 4 * x);
+        uint8x16x2_t ya = {{a.val[0], a.val[2]}}, yb = {{b.val[0], b.val[2]}};
+        vst2q_u8(y0 + 2 * x, ya);
+        vst2q_u8(y1 + 2 * x, yb);
+        vst1q_u8(u + x, vrhaddq_u8(a.val[1], b.val[1]));
+        vst1q_u8(v + x, vrhaddq_u8(a.val[3], b.val[3]));
+    }
+#endif
+    for (; x < cw; x++) {
+        y0[2 * x] = p0[4 * x];
+        y0[2 * x + 1] = p0[4 * x + 2];
+        y1[2 * x] = p1[4 * x];
+        y1[2 * x + 1] = p1[4 * x + 2];
+        u[x] = (guint8)((p0[4 * x + 1] + p1[4 * x + 1] + 1) >> 1);
+        v[x] = (guint8)((p0[4 * x + 3] + p1[4 * x + 3] + 1) >> 1);
+    }
+}
+
+// #158: 직접 압축. 표본의 캡스는 RGB16 이지만 내용은 카메라의 YUY2(4:2:2) 그대로다 - G2D 는 이 채널
+// 절반을 변환 없이 복사만 했다. Y·U·V 평면으로 나눠 tjCompressFromYUVPlanes 로 압축한다(RGB 변환 없음).
+// 화질과 DCT 선택은 compress_frame_to_jpeg 의 tjCompress2 와 같고, 반환 버퍼도 호출한 쪽이 tjFree 한다.
+static unsigned char *compress_yuy2_to_jpeg(GstSample *sample, long *jpeg_size, CaptureData *info)
+{
+    GstBuffer *buffer = gst_sample_get_buffer(sample);
+    GstCaps *caps = gst_sample_get_caps(sample);
+    GstVideoInfo vinfo;
+
+    if (!buffer || !caps || !gst_video_info_from_caps(&vinfo, caps) ||
+        GST_VIDEO_INFO_FORMAT(&vinfo) != GST_VIDEO_FORMAT_RGB16) {
+        gchar *desc = caps ? gst_caps_to_string(caps) : NULL;
+        __LOG(LOG_ERR, "[%s][%s:%d] ch%d direct yuv: RGB16-labelled YUY2 sample expected, got %s",
+              CAP_LOG_KEY, _FILE_, __LINE__, info->ch, desc ? desc : "(none)");
+        g_free(desc);
+        return NULL;
+    }
+
+    // 4:4:4 요청은 init 에서 4:2:2 로 바꿔 두었다(원본이 4:2:2 라 4:4:4 는 만들 수 없다).
+    const int subsamp = info->subsamp;
+    // G2D 출력 버퍼는 높이가 16의 배수로 채워져 있다(1080 -> 1088). 캡스의 높이만큼만 읽는다.
+    const gint w = GST_VIDEO_INFO_WIDTH(&vinfo);
+    const gint h = GST_VIDEO_INFO_HEIGHT(&vinfo);
+    gsize offset = GST_VIDEO_INFO_PLANE_OFFSET(&vinfo, 0);
+    gint stride = GST_VIDEO_INFO_PLANE_STRIDE(&vinfo, 0);
+    GstVideoMeta *vm = gst_buffer_get_video_meta(buffer);
+    if (vm) {
+        offset = vm->offset[0];
+        stride = vm->stride[0];
+    }
+    if ((subsamp != TJSAMP_422 && subsamp != TJSAMP_420) || w <= 0 || h <= 0 || (w % 2) != 0 ||
+        (gint64)stride < (gint64)w * 2) {
+        __LOG(LOG_ERR, "[%s][%s:%d] ch%d direct yuv: unsupported frame %dx%d stride %d subsamp %d",
+              CAP_LOG_KEY, _FILE_, __LINE__, info->ch, w, h, stride, subsamp);
+        return NULL;
+    }
+
+    GstMapInfo map;
+    if (!gst_buffer_map(buffer, &map, GST_MAP_READ)) {
+        __LOG(LOG_ERR, "[%s][%s:%d] ch%d Failed to map buffer", CAP_LOG_KEY, _FILE_, __LINE__, info->ch);
+        return NULL;
+    }
+
+    // #152 와 같은 이유로, 읽을 마지막 줄의 끝까지가 버퍼 안에 있을 때만 압축한다.
+    const gsize need = (gsize)stride * (gsize)(h - 1) + (gsize)w * 2;
+    if (offset > map.size || map.size - offset < need) {
+        __LOG(LOG_ERR, "[%s][%s:%d] ch%d buffer too small for YUY2 %dx%d stride %d offset %zu: %zu",
+              CAP_LOG_KEY, _FILE_, __LINE__, info->ch, w, h, stride, (size_t)offset, (size_t)map.size);
+        gst_buffer_unmap(buffer, &map);
+        return NULL;
+    }
+
+    // 평면은 라이브러리가 읽는 크기만큼 잡는다. 4:2:0 은 밝기 평면을 짝수 줄까지 읽으므로
+    // 높이가 홀수면 채움 줄을 하나 둔다. 버퍼는 채널마다 하나를 다시 쓴다.
+    const gboolean is420 = (subsamp == TJSAMP_420);
+    const gint cw = w / 2;
+    const gint yh = is420 ? h + (h & 1) : h;
+    const gint chh = is420 ? (h + 1) / 2 : h;
+    const gsize ysize = (gsize)w * (gsize)yh;
+    const gsize csize = (gsize)cw * (gsize)chh;
+    if (info->yuv_planes_size < ysize + 2 * csize) {
+        g_free(info->yuv_planes);
+        info->yuv_planes = (guint8 *)g_try_malloc(ysize + 2 * csize);
+        info->yuv_planes_size = info->yuv_planes ? ysize + 2 * csize : 0;
+        if (!info->yuv_planes) {
+            __LOG(LOG_ERR, "[%s][%s:%d] ch%d direct yuv: plane buffer allocation failed (%zu bytes)",
+                  CAP_LOG_KEY, _FILE_, __LINE__, info->ch, (size_t)(ysize + 2 * csize));
+            gst_buffer_unmap(buffer, &map);
+            return NULL;
+        }
+    }
+    guint8 *py = info->yuv_planes;
+    guint8 *pu = py + ysize;
+    guint8 *pv = pu + csize;
+
+    const guint8 *src = map.data + offset;
+    if (!is420) {
+        for (gint r = 0; r < h; r++)
+            capture_yuy2_row(src + (gsize)r * stride, cw, py + (gsize)r * w, pu + (gsize)r * cw,
+                             pv + (gsize)r * cw);
+    } else {
+        for (gint r = 0; r < h; r += 2) {
+            const guint8 *p0 = src + (gsize)r * stride;
+            guint8 *y0 = py + (gsize)r * w;
+            guint8 *u = pu + (gsize)(r / 2) * cw;
+            guint8 *v = pv + (gsize)(r / 2) * cw;
+            if (r + 1 < h) {
+                capture_yuy2_rows_420(p0, p0 + stride, cw, y0, y0 + w, u, v);
+            } else {
+                capture_yuy2_row(p0, cw, y0, u, v);
+                memcpy(y0 + w, y0, w);   // 홀수 높이의 채움 줄
+            }
+        }
+    }
+    gst_buffer_unmap(buffer, &map);
+
+    if (!init_compressor(info)) {
+        return NULL;
+    }
+
+    unsigned char *jpeg_buf = NULL;
+    const unsigned char *planes[3] = {py, pu, pv};
+    const int strides[3] = {w, cw, cw};
+    int ret = tjCompressFromYUVPlanes(info->tjCompressor, planes, w, strides, h, subsamp,
+                                      &jpeg_buf, (unsigned long *)jpeg_size, info->quality,
+                                      TJFLAG_FASTDCT);
+    if (ret != 0) {
+        __LOG(LOG_ERR, "[%s][%s:%d] ch%d JPEG compression failed: %s", CAP_LOG_KEY, _FILE_, __LINE__, info->ch, tjGetErrorStr());
+        if (jpeg_buf) tjFree(jpeg_buf);
+        return NULL;
+    }
+
+    return jpeg_buf;
+}
+
 unsigned char *compress_frame_to_jpeg(GstSample *sample, long *jpeg_size, CaptureData *info) {
+    // #158: 직접 압축 구성은 RGBx 가 아니라 G2D 가 복사한 YUY2 를 받는다.
+    if (info->direct_yuv) return compress_yuy2_to_jpeg(sample, jpeg_size, info);
     GstBuffer *buffer = gst_sample_get_buffer(sample);
     GstCaps *caps = gst_sample_get_caps(sample);
     GstStructure *s = gst_caps_get_structure(caps, 0);
@@ -532,13 +698,24 @@ static void eos_callback(GstAppSink *appsink, gpointer user_data)
 // 캡스를 실제로 들어온 스트림에서 가져온다. framerate 만 캡처 fps 로 둔다 - 뒤의
 // capsfilter 가 그 값을 요구한다. crop 구성은 init 에서 정한 캡스를 그대로 쓴다.
 // 첫 버퍼를 appsrc 에 넣기 전에 한 번만 한다(init 이 다시 불리면 다시 한다).
+// #158: 직접 압축 구성은 crop 이지만 변환 앞의 카메라 프레임(YUY2, 2배 폭)을 받으므로 여기서 캡스를 정한다.
+// G2D 는 YUV 를 내보내지 못하므로 같은 크기의 16비트 RGB(RGB16)라고 알려 변환 없이 이 채널 절반을
+// 복사만 하게 한다. 색 정보(colorimetry)는 YUV 의 것이라 RGB 캡스와 맞지 않아 뺀다.
 static void capture_sync_src_caps(CaptureData *cd, GstCaps *real)
 {
-    if (!cd || cd->crop_en || !cd->appsrc || !real) return;
+    if (!cd || (cd->crop_en && !cd->direct_yuv) || !cd->appsrc || !real) return;
     if (g_atomic_int_get(&cd->src_caps_set)) return;
 
     GstCaps *caps = gst_caps_copy(real);
     gst_caps_set_simple(caps, "framerate", GST_TYPE_FRACTION, cd->fps, 1, NULL);
+    if (cd->direct_yuv) {
+        const gchar *real_format = gst_structure_get_string(gst_caps_get_structure(caps, 0), "format");
+        if (g_strcmp0(real_format, "YUY2") != 0)
+            __LOG(LOG_ERR, "[%s][%s:%d] ch%d direct yuv: the camera stream is %s, not YUY2 - saved pictures will be wrong",
+                  CAP_LOG_KEY, _FILE_, __LINE__, cd->ch, real_format ? real_format : "(none)");
+        gst_caps_set_simple(caps, "format", G_TYPE_STRING, "RGB16", NULL);
+        gst_structure_remove_field(gst_caps_get_structure(caps, 0), "colorimetry");
+    }
     gst_app_src_set_caps(GST_APP_SRC(cd->appsrc), caps);
     gchar *desc = gst_caps_to_string(caps);
     __LOG(LOG_NOTICE, "[%s][%s:%d] ch%d capture src caps follow the stream: %s",
@@ -904,6 +1081,9 @@ CaptureBin::CaptureBin()
     captureData.subsamp = TJSAMP_420;
     captureData.crop_en = FALSE;
     captureData.src_caps_set = 0;
+    captureData.direct_yuv = FALSE;
+    captureData.yuv_planes = NULL;
+    captureData.yuv_planes_size = 0;
     captureData.enc_type = CAP_ENC_TURBO;
 
     // Initialize async queue and worker thread
@@ -1016,6 +1196,9 @@ CaptureBin::~CaptureBin()
     if(captureData.filePath) g_free(captureData.filePath);
 
     destroy_compressor(&captureData);
+    g_free(captureData.yuv_planes);   // 작업 스레드는 위에서 멈췄다 (#158)
+    captureData.yuv_planes = NULL;
+    captureData.yuv_planes_size = 0;
 }
 
 // [instant-snapshot] True only for the two valid enabled modes (1=ref, 2=copy). This is the
@@ -1630,6 +1813,24 @@ gboolean CaptureBin::init(guint8 ch)
     const gboolean g2d_crop = crop_en && cmdArg.cap.g2d_crop &&
                               (captureData.enc_type == CAP_ENC_TURBO || captureData.enc_type == CAP_ENC_JPEG);
 
+    // #158: turbo 가 카메라 YUV(4:2:2)를 RGB 로 바꾸지 않고 바로 압축한다. 영상 묶음(videoBin)과 같은 판정
+    // capture_direct_yuv_enabled() 을 쓴다. 켜지면 위의 G2D 잘라내기 연결을 그대로 쓰고 캡스와 압축만 다르다.
+    // 운영자가 볼 줄은 설정 키가 켜져 있을 때 채널마다 여기서 한 줄뿐이다(프레임·요청마다 남기지 않는다).
+    const gchar *direct_yuv_off = NULL;
+    const gboolean direct_yuv = capture_direct_yuv_enabled(ch / 2, &direct_yuv_off);
+    captureData.direct_yuv = direct_yuv;
+    if (direct_yuv && captureData.subsamp == TJSAMP_444) {
+        captureData.subsamp = TJSAMP_422;   // 원본이 4:2:2 라 4:4:4 는 만들 수 없다
+        __LOG(LOG_NOTICE, "[%s][%s:%d] ch%d capture direct yuv ON: subsampling 444 requested, stored as 4:2:2 (the camera source is 4:2:2)",
+              CAP_LOG_KEY, _FILE_, __LINE__, captureData.ch);
+    } else if (direct_yuv) {
+        __LOG(LOG_NOTICE, "[%s][%s:%d] ch%d capture direct yuv ON: subsampling %d",
+              CAP_LOG_KEY, _FILE_, __LINE__, captureData.ch, cmdArg.cap.subsampling);
+    } else if (direct_yuv_off) {
+        __LOG(LOG_NOTICE, "[%s][%s:%d] ch%d capture.direct_yuv ignored: %s - compressing as with the key off",
+              CAP_LOG_KEY, _FILE_, __LINE__, captureData.ch, direct_yuv_off);
+    }
+
     gst_bin_add_many(GST_BIN(be.bin), be.queue, be.valve, be.queue2, be.imx_convert, be.appsink, be.crop, be.overlay, \
                     be.capsfilter, be.queue_sink, be.appsrc, NULL);
     if (be.enc) {
@@ -1729,6 +1930,8 @@ gboolean CaptureBin::init(guint8 ch)
                                         "framerate", GST_TYPE_FRACTION, captureData.fps, 1,
                                         NULL);
             if (g2d_crop) capture_g2d_crop_pin_caps(caps);
+            // #158: 직접 압축은 G2D 가 변환 없이 복사만 하도록 출력도 입력과 같은 16비트 형식으로 고정한다.
+            if (direct_yuv) gst_caps_set_simple(caps, "format", G_TYPE_STRING, "RGB16", NULL);
             g_object_set(be.capsfilter, "caps", caps, NULL);
             gst_caps_unref(caps);
             if(g2d_crop) ret = gst_element_link_many(be.appsrc, be.imx_convert, be.capsfilter, be.queue2, be.appsink, NULL);
@@ -1778,7 +1981,12 @@ gboolean CaptureBin::init(guint8 ch)
     captureData.appsrc = be.appsrc;
 
 #if 1
-    if(crop_en)
+    if (direct_yuv)
+    {
+        // #158: 변환 앞의 카메라 프레임을 받으므로 여기서 캡스를 정하지 않는다. 첫 버퍼를 넣기 전에
+        // capture_sync_src_caps() 가 실제 스트림 캡스를 RGB16 으로 바꿔 정한다.
+    }
+    else if(crop_en)
     {
         srccaps = gst_caps_new_simple("video/x-raw",
                                     "format", G_TYPE_STRING, "RGBx",

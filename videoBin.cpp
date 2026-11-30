@@ -598,7 +598,10 @@ gboolean VideoBin::addBinRecordSrcPad(guint8 ch) {
 
 gboolean VideoBin::addBinCaptureSrcPad(guint8 ch) {
   __LOG(LOG_INFO, "[GST][%s:%d] %s[%d]", _FILE_, __LINE__, __FUNCTION__, ch);
-  GstPad *target_pad = gst_element_get_request_pad(be.teeCrop, "src_%u");
+  // #158: 직접 압축 묶음의 캡처는 변환 앞의 카메라 프레임(YUY2)을 받는다.
+  GstElement *capture_tee =
+      capture_direct_yuv_enabled(ch / 2, NULL) ? be.teeRaw : be.teeCrop;
+  GstPad *target_pad = gst_element_get_request_pad(capture_tee, "src_%u");
   srcCapturePad =
       gst_ghost_pad_new(g_strdup_printf("capture_pad_ch%d", ch),
                         target_pad);
@@ -921,6 +924,10 @@ gboolean VideoBin::build(guint8 csiNum) {
   be.convert = gst_element_factory_make("imxvideoconvert_g2d", "convert");
   be.capsfilter = gst_element_factory_make("capsfilter", "caps");
   be.teeCrop = gst_element_factory_make("tee", "teeCrop");
+  // #158: 캡처가 카메라 YUV 를 바로 압축하는 묶음만 변환 앞에 분기를 하나 더 둔다.
+  // 그 밖에는 요소를 만들지 않아 연결이 지금과 같다.
+  const gboolean direct_yuv = capture_direct_yuv_enabled(csiNum, NULL);
+  be.teeRaw = direct_yuv ? gst_element_factory_make("tee", "teeRaw") : NULL;
   be.queue_main = gst_element_factory_make(QUEUE_TYPE, "queue_main");
   be.deinterlace = gst_element_factory_make("deinterlace", "deinterlace");
   if (cmdArg.videorate_en)
@@ -944,6 +951,11 @@ gboolean VideoBin::build(guint8 csiNum) {
     gst_bin_add_many(GST_BIN(be.bin), be.src, be.convert, be.capsfilter,
                      be.teeCrop, be.queue_main, be.deinterlace,
                      be.watchdog, NULL);
+  if (direct_yuv && (!be.teeRaw || !gst_bin_add(GST_BIN(be.bin), be.teeRaw))) {
+    __LOG(LOG_CRIT, "[GST][%s:%d] csi%d capture direct yuv tee create error",
+          _FILE_, __LINE__, csiNum);
+    return ret;
+  }
 
   g_object_set(
       be.src, "io-mode", cmdArg.ioMode,
@@ -1004,8 +1016,13 @@ gboolean VideoBin::build(guint8 csiNum) {
     if (g2d_crop_encoder_enabled(csiNum))
       gst_caps_set_simple(caps, "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, NULL);
 
-    ret = gst_element_link_many(be.src, be.watchdog, be.convert, be.capsfilter,
-                                be.teeCrop, NULL);
+    // #158: 직접 압축 묶음은 변환 앞(teeRaw)에서 캡처로 나눈다. 녹화·스트리밍은 그대로 변환 뒤(teeCrop)다.
+    if (direct_yuv)
+      ret = gst_element_link_many(be.src, be.watchdog, be.teeRaw, be.convert,
+                                  be.capsfilter, be.teeCrop, NULL);
+    else
+      ret = gst_element_link_many(be.src, be.watchdog, be.convert,
+                                  be.capsfilter, be.teeCrop, NULL);
     // ret = gst_element_link_filtered(be.src, be.teeCrop, caps);
     if (!ret) {
       __LOG(LOG_CRIT, "[GST][%s:%d] video main link err", _FILE_, __LINE__);

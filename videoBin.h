@@ -26,6 +26,7 @@ typedef struct _VideoElement
 {
     GstElement *src;
     GstElement *teeCrop;
+    GstElement *teeRaw;   // 변환 앞의 카메라 프레임을 캡처로 보내는 분기, 직접 압축 묶음에만 있다 (#158)
     GstElement *capsfilter;
     GstElement *convert;
     GstElement *rate;

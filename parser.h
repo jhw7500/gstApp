@@ -134,6 +134,8 @@
 #define DEFAULT_CAPTURE_SUBSAMPLING 444
 // 두 채널 묶음의 채널 잘라내기를 G2D 에 맡긴다: 1=켬(기본), 0=videocrop 의 CPU 복사 (#156)
 #define DEFAULT_CAPTURE_G2D_CROP 1
+// turbo 캡처가 카메라 YUV(4:2:2)를 RGB 로 바꾸지 않고 바로 압축한다: 0=끔(기본), 1=켬 (#158)
+#define DEFAULT_CAPTURE_DIRECT_YUV 0
 #define DEFAULT_G2D_CROP 1   // 녹화·스트리밍 인코더 묶음의 채널 잘라내기를 G2D 가 한다 (#157)
 // [instant-snapshot] cap.instant modes
 #define CAP_INSTANT_OFF   0   // no probe; behavior identical to before the feature

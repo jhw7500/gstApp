@@ -822,6 +822,86 @@ static void test_capture_g2d_crop_defaults_on_and_is_read_from_runtime_json(void
     }
 }
 
+/* 이슈 #158 — capture.direct_yuv 는 기본이 끔이고, 설정 파일에 없으면 조용히 기본값을 쓴다.
+ * JSON true/false 와 정수 0/1 을 받고, 타입이 틀리면 기본값을 그대로 두며, capture.g2d_crop 과 따로 논다. */
+static void test_capture_direct_yuv_defaults_off_and_is_read_from_runtime_json(void)
+{
+    static const gchar *const path[] = {"VHL_CAM", "capture", "direct_yuv", NULL};
+    static const gchar *const crop_path[] = {"VHL_CAM", "capture", "g2d_crop", NULL};
+    gchar appname[] = "gstApp";
+
+    CHECK(DEFAULT_CAPTURE_DIRECT_YUV == 0);
+    {
+        ParserClass parser;
+        parser.init_arg(appname);
+        CHECK(parser.arg.cap.direct_yuv == FALSE);
+    }
+    {   /* 키가 없는 예전 설정 파일 */
+        ParserClass parser;
+        gchar *json = runtime_json(NULL, "", "");
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.cap.direct_yuv == FALSE);
+        g_free(json);
+    }
+    {
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_boolean(TRUE));
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.cap.direct_yuv == TRUE);
+        CHECK(parser.arg.cap.g2d_crop == TRUE);   /* g2d_crop 키는 그대로다 */
+        g_free(json);
+    }
+    {
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_boolean(FALSE));
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.cap.direct_yuv == FALSE);
+        g_free(json);
+    }
+    {
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_int(1));
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.cap.direct_yuv == TRUE);
+        g_free(json);
+    }
+    {
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_int(0));
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.cap.direct_yuv == FALSE);
+        g_free(json);
+    }
+    {   /* g2d_crop 키를 꺼도 이 키는 꺼진 채다 */
+        ParserClass parser;
+        gchar *json = runtime_json_with(crop_path, json_object_new_boolean(FALSE));
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.cap.g2d_crop == FALSE);
+        CHECK(parser.arg.cap.direct_yuv == FALSE);
+        g_free(json);
+    }
+    {   /* 타입이 틀리면 기본값(끔)을 그대로 둔다 */
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_string("true"));
+        (void)parse_marked(&parser, json, NULL);
+        CHECK(parser.arg.cap.direct_yuv == FALSE);
+        g_free(json);
+    }
+    {   /* 명령줄 정수는 check_arg() 가 0/1 로 정리한다 */
+        ParserClass parser;
+        parser.init_arg(appname);
+        parser.arg.stream_en[STREAM_REC] = FALSE;
+        parser.arg.stream_en[STREAM_RTSP] = FALSE;
+        parser.arg.stream_en[STREAM_CAP] = FALSE;
+        parser.arg.cap.direct_yuv = 5;
+        (void)parser.check_arg();
+        CHECK(parser.arg.cap.direct_yuv == TRUE);
+        parser.arg.cap.direct_yuv = 0;
+        (void)parser.check_arg();
+        CHECK(parser.arg.cap.direct_yuv == FALSE);
+    }
+}
+
 /* #157: 녹화·스트리밍 인코더 묶음의 G2D 잘라내기. 키는 VHL_CAM 바로 아래에 있고 캡처 키와 따로 논다. */
 static void test_encoder_g2d_crop_defaults_on_and_is_read_from_runtime_json(void)
 {
@@ -940,6 +1020,7 @@ int main(void)
     test_capture_subsampling_defaults_to_444_and_rejects_other_values();
     test_capture_subsampling_is_read_from_runtime_json();
     test_capture_g2d_crop_defaults_on_and_is_read_from_runtime_json();
+    test_capture_direct_yuv_defaults_off_and_is_read_from_runtime_json();
     test_encoder_g2d_crop_defaults_on_and_is_read_from_runtime_json();
 
     printf("\nparser config test: %d checks, %d failures -> %s\n",
