@@ -287,6 +287,25 @@ In the dual-wide config each channel's encoder bin was `queue -> videocrop -> im
 ### Bundle caps
 Without `videocrop`, the G2D element in the encoder bin negotiates the pixel aspect ratio with the element upstream. Left alone, the double-width caps came out with pixel aspect ratio 1/2147483647 (seen with a test build; the recorded files still had 1:1). So when the encoder bins of a pair crop with G2D, `videoBin.cpp` pins pixel aspect ratio 1/1 in that pair's bundle caps, and the fps-change path keeps whatever pixel aspect ratio those caps carry.
 
+### Runtime commands
+Two runtime commands reach the elements this link depends on.
+
+- `set fps rec <ch> <fps>` and `set fps main <fps>` rewrite the caps of the capsfilter in front of the encoder. `EncoderBin::setFps` copies the current caps and replaces only the frame rate, so the size and pixel aspect ratio pinned above stay. When it built new caps instead, the pin was gone after the command.
+- `set rotate rec <n>` is not applied to a channel that G2D crops, and the command says so in the log. With the `videocrop` link the G2D element has the same size and format on both sides and the command does not change the picture. With G2D drawing every frame the property would take effect, and 90 or 270 degrees would be squeezed into the pinned channel size.
+
+Measured on one board (2026-11-30, 1080p 15 fps, four channels, recording only), on the one-minute segment after each command:
+
+| Command | `g2d_crop` | Recorded segment of ch0 |
+|---|---|---|
+| `set fps rec 0 10` | `false` | 1920x1080, 10 fps, pixel aspect ratio 1:1 |
+| `set fps rec 0 10` | `true`, new caps built in `setFps` | 1920x1080, 10 fps, pixel aspect ratio 2:1 (same picture, shown at double width) |
+| `set fps rec 0 10` | `true` | 1920x1080, 10 fps, pixel aspect ratio 1:1 |
+| `set rotate rec 2`, then `1` | `false` | picture unchanged (correlation with the segment before: 1.000 and 1.000) |
+| `set rotate rec 2`, then `1` | `true`, rotation written to the G2D element | picture rotated (0.007 and 0.055) |
+| `set rotate rec 2`, then `1` | `true` | picture unchanged (0.996 and 0.996) |
+
+After `set fps main 10` all four channels stayed 1920x1080 with pixel aspect ratio 1:1 in both settings.
+
 ### Measured (2026-11-30, one board, application started alone)
 Four channels in two dual-wide pairs, HEVC recording to memory, RTSP and capture off, 26-second window.
 
@@ -325,10 +344,10 @@ While G2D crops, the ISI interrupt count rises far above the frame rate: none ex
 - `g2dCrop.h`, `g2dCrop.cpp`: `g2d_crop_encoder_enabled()`
 - `parser.h`: `DEFAULT_G2D_CROP`
 - `parser.cpp`, `util.h`: JSON key, `--g2dcrop`, normalisation in `check_arg()`
-- `encoderBin.cpp`: link selection, caps pinning, helper installation, the `crop_out` trace point
+- `encoderBin.cpp`: link selection, caps pinning, helper installation, the `crop_out` trace point, the runtime fps and rotation commands
 - `videoBin.cpp`: pixel aspect ratio in the bundle caps
 - `test/test_parser_config.cpp`: default, JSON true/false/0, independence from the capture key, wrong type, command-line normalisation
-- `test/run-encoder-g2d-crop-source-check.sh`: the decision, both links, caps pinning, crop half, bundle caps
+- `test/run-encoder-g2d-crop-source-check.sh`: the decision, both links, caps pinning, crop half, bundle caps, the runtime fps and rotation commands
 
 ## Testing Checklist
 

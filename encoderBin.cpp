@@ -880,6 +880,7 @@ void EncoderBin::setFps(guint16 data)
 {
     //gint fps;
     GstCaps *caps;
+    GstCaps *cur = NULL;
     gchar *caps_str;
 
     if (re.capsfilter == NULL) {
@@ -898,7 +899,18 @@ void EncoderBin::setFps(guint16 data)
     //g_object_get(re.capsfilter, "caps", caps, NULL);
     //caps_str = gst_caps_to_string(caps);
     //__LOG(LOG_NOTICE, "[GST][%s:%d] ch%d get caps : %s", _FILE_, __LINE__, ch, caps_str);
-    caps = gst_caps_new_simple("video/x-raw", "framerate", GST_TYPE_FRACTION, data, 1, NULL);
+    // #157: 캡스를 새로 만들지 않고 지금 캡스에서 framerate 만 바꾼다. G2D 가 채널을 잘라내는 구성에서는
+    // init 이 이 캡스에 한 채널 크기와 화소 비율을 고정해 두었고, 그것이 빠지면 G2D 출력 크기를 정하는 것이 없다.
+    g_object_get(re.capsfilter, "caps", &cur, NULL);
+    if (cur == NULL || gst_caps_is_any(cur) || gst_caps_is_empty(cur)) {
+        __LOG(LOG_ERR, "[GST][%s:%d] ch%d capsfilter has no caps to update, fps unchanged", _FILE_, __LINE__, encData.ch);
+        if (cur != NULL)
+            gst_caps_unref(cur);
+        return;
+    }
+    caps = gst_caps_copy(cur);
+    gst_caps_unref(cur);
+    gst_caps_set_simple(caps, "framerate", GST_TYPE_FRACTION, data, 1, NULL);
     g_object_set(re.capsfilter, "caps", caps, NULL);
     //g_object_get(re.capsfilter, "caps", caps, NULL);
     caps_str = gst_caps_to_string(caps);
@@ -912,6 +924,15 @@ void EncoderBin::setFps(guint16 data)
 void EncoderBin::setRotation(guint16 data)
 {
     gint rotation;
+
+    // #157: G2D 가 채널을 잘라내는 구성에서는 회전을 적용하지 않는다. videocrop 연결에서는 변환 요소가 크기와
+    // 형식이 같은 통과 모드라 이 속성이 화면을 바꾸지 않았다(보드 확인). G2D 가 직접 그리는 지금은 속성이
+    // 그대로 먹어서, 90/270도는 고정된 한 채널 크기에 눌려 담긴다. 예전 동작을 유지한다.
+    if (g2d_crop_encoder_enabled(encData.ch / 2)) {
+        __LOG(LOG_NOTICE, "[GST][%s:%d] ch%d rotation %d not applied: G2D crops this channel", _FILE_, __LINE__, encData.ch, data);
+        g_print("rec ch%d rotation %d not applied (G2D crop)\n", encData.ch, data);
+        return;
+    }
 
     //g_object_get(re.enc, "bitrate", &bps, NULL);
     //__LOG(LOG_NOTICE, "[GST][%s:%d] ch%d get bitrate : %d", _FILE_, __LINE__, ch, bps);
