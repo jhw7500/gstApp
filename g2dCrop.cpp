@@ -16,6 +16,7 @@
  */
 #include "g2dCrop.h"
 #include "util.h"
+#include "parser.h"
 #include <gst/video/video.h>
 #include <string.h>
 
@@ -247,4 +248,28 @@ gboolean g2d_crop_encoder_enabled(guint pair)
 {
     if (pair >= G_N_ELEMENTS(cmdArg.crop_en)) return FALSE;
     return cmdArg.crop_en[pair] && cmdArg.g2d_crop && !cmdArg.overlay_en && !cmdArg.dual_enc;
+}
+
+gboolean capture_direct_yuv_enabled(guint pair, const gchar **reason)
+{
+    const gchar *why = NULL;
+
+    if (reason) *reason = NULL;
+    if (!cmdArg.cap.direct_yuv) return FALSE;   /* 키가 꺼져 있다: 알릴 것이 없다 */
+
+    if (!cmdArg.stream_en[STREAM_CAP])
+        why = "capture is off";
+    else if (pair >= G_N_ELEMENTS(cmdArg.crop_en) || !cmdArg.crop_en[pair])
+        why = "only one channel of this pair is on (no dual-wide frame for G2D to copy a channel out of)";
+    /* 캡처 묶음이 CAP_ENC_TURBO 를 고르는 것과 같은 비교다(captureBin.cpp 의 CaptureBin::init) */
+    else if (!(g_strcmp0(cmdArg.cap.encoder, "turbo") == 0 || g_strcmp0(cmdArg.cap.encoder, "turbojpeg") == 0 ||
+               g_strcmp0(cmdArg.cap.encoder, "turbojpg") == 0))
+        why = "the capture encoder is not turbo";
+    else if (!cmdArg.cap.g2d_crop)
+        why = "capture.g2d_crop is off";
+    else if (cmdArg.cap.instant == CAP_INSTANT_REF || cmdArg.cap.instant == CAP_INSTANT_COPY)
+        why = "instant capture (capture.instant) is on";
+
+    if (reason) *reason = why;
+    return why == NULL;
 }

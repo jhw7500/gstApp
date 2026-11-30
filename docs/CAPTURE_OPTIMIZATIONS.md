@@ -350,6 +350,79 @@ While G2D crops, the ISI interrupt count rises far above the frame rate: none ex
 - `test/test_parser_config.cpp`: default, JSON true/false/0, independence from the capture key, wrong type, command-line normalisation
 - `test/run-encoder-g2d-crop-source-check.sh`: the decision, both links, caps pinning, crop half, bundle caps, the runtime fps and rotation commands
 
+## 8. Direct YUV Compression (`--capdirectyuv` / JSON `direct_yuv`)
+
+### Problem
+The camera delivers YUV 4:2:2 (YUY2). The turbo path has G2D convert it to `RGBx`, and the JPEG compressor then converts that back to YUV. Both conversions cost CPU. G2D also reads the camera signal as narrow range (16-235) while the stream is full range, so saved pictures have more contrast than the source and the darkest and brightest areas are clipped.
+
+Letting the CPU read the camera buffer directly is not the way out: in a test build that read was slower than the whole current path. The channel still has to be copied out by G2D first.
+
+### Solution
+`VHL_CAM.capture.direct_yuv` (JSON boolean) or `--capdirectyuv` turns the direct path on.
+
+- **The default is `false`**: elements, links, caps and compression are as before.
+- It applies to a pair only when all of these hold: capture is on, both channels of the pair are on (the dual-wide config), the capture encoder is turbo, `capture.g2d_crop` is `true`, and instant capture is off (`capture.instant` 0). `capture_direct_yuv_enabled()` in `g2dCrop.cpp` holds that decision in one place; the video bin and the capture bin both ask it.
+- The video bin puts a second tee (`teeRaw`) in front of the pair's converter and takes the pair's capture pads from it, so capture receives the camera frame (YUY2, two channels wide). Recording and RTSP still take the converted frame after the converter.
+- The capture bin keeps the G2D crop link of section 6. G2D cannot output YUV, so the camera frame is announced as 16-bit RGB (`RGB16`, also two bytes per pixel): the appsrc caps are the real stream caps with the format relabelled and `colorimetry` removed, and the capsfilter after G2D pins `RGB16` at one channel's size with pixel aspect ratio 1/1. G2D then copies this channel's half without converting colour.
+- The capture worker reads the copy as YUY2, splits it into Y, U and V planes and compresses them with `tjCompressFromYUVPlanes()`, with the same quality and fast DCT flag as the `RGBx` path. Offset and stride come from the buffer's video meta, and only the height in the caps is read (the G2D output buffer is padded, 1080 rows become 1088). No new library is linked; the planar call is part of TurboJPEG.
+- Subsampling: `422` stores 4:2:2. `420` stores 4:2:0, each chroma row being the rounded average of two source rows. `444` cannot be made from a 4:2:2 source, so it is stored as 4:2:2, and each channel logs one notice line at start saying so. The default subsampling is `444`, so turning on this key alone gives 4:2:2.
+- When the key is `true` but a condition above does not hold, the channel behaves exactly as with the key `false` and logs one notice line at start naming the reason:
+  - One channel per pair: there is no dual-wide frame to copy a channel out of, and without the G2D copy the CPU would have to read the camera buffer, the slow way described above.
+  - Encoder not turbo: JPEG, PNG and raw capture are not changed by this key.
+  - `capture.g2d_crop` `false`: the direct path depends on the G2D copy.
+  - Instant capture on: the instant snapshot keeps the latest source frame, which would be a camera buffer here, and pushes it into appsrc on its own path. That combination was not built, so it is excluded.
+- While a request is open, the capture branch holds camera buffers instead of converted ones until G2D has copied them (the sink probe of section 6 releases the original when G2D produces its output). The backlog rule of section 6 applies unchanged to the G2D output.
+- If the camera stream is not YUY2, one error line at start says the saved pictures will be wrong.
+- Saved pictures differ from those of the `RGBx` path: contrast and saturation follow the camera signal instead of the narrow-range reading. The difference is hard to see over a whole daytime picture and shows in dark areas.
+- A missing key means the default; older config files do not have it.
+- Like the other capture keys, the JSON value is read only when `capture.enable` is true.
+
+### Measured (2026-11-30, one board, application started alone)
+Two dual-wide pairs (four channels), turbo, quality 85, `capture.g2d_crop` on.
+
+Capture only (recording and RTSP off), 10 fps, five 3-second windows inside 45-frame requests:
+
+| Resolution | `subsampling` | `direct_yuv` | gstApp CPU (one core = 100%) | Board CPU (four cores = 100%) | Stored as |
+|---|---|---|---|---|---|
+| 1920x1080 | 420 | `false` | 157.9%, 157.3% (two runs) | 43.0%, 44.3% | 4:2:0 |
+| 1920x1080 | 420 | `true` | 142.8%, 142.9% (two runs) | 39.7%, 40.1% | 4:2:0 |
+| 1920x1080 | 422 | `false` | 186.5% | 50.3% | 4:2:2 |
+| 1920x1080 | 422 | `true` | 175.8% | 47.6% | 4:2:2 |
+| 1920x1080 | 444 | `false` | 245.5% | 64.9% | 4:4:4 |
+| 1920x1080 | 444 | `true` | 175.6% | 49.5% | 4:2:2 |
+| 1280x720 | 420 | `false` | 76.4% | 22.9% | 4:2:0 |
+| 1280x720 | 420 | `true` | 71.7% | 21.3% | 4:2:0 |
+
+Every run saved 225 of 225 frames per channel.
+
+With recording on (the encoder-bin key of section 7 on), five 4.5-second requests per run. "Recording input" is taken during the requests. The two backlog cases were run twice.
+
+| Case | `direct_yuv` | Recording input | gstApp CPU | Board CPU | Capture frames saved per channel |
+|---|---|---|---|---|---|
+| 1080p 15 fps, four channels, 4:2:0 | `false` | 14.5-14.9 fps | 223.1% | 65.3% | 335 of 335 |
+| 1080p 15 fps, four channels, 4:2:0 | `true` | 14.9 fps | 210.8% | 62.1% | 335 of 335 |
+| 1080p 30 fps, one pair, 444 requested (capture behind) | `false` | 27.3, 27.6 fps | 254.4%, 253.4% | 74.4%, 73.4% | 404-412 of 675 |
+| 1080p 30 fps, one pair, 444 requested (capture behind) | `true` (stores 4:2:2) | 28.0, 28.2 fps | 237.3%, 236.5% | 68.6%, 68.8% | 597-602 of 675 |
+| 1080p 30 fps, four channels, 4:2:0 (board full) | `false` | 16.3-18.4 fps | 317.3%, 322.6% | 98.1%, 98.2% | 261-299 of 675 |
+| 1080p 30 fps, four channels, 4:2:0 (board full) | `true` | 21.7-22.9 fps | 321.4%, 324.8% | 96.8%, 97.0% | 334-390 of 675 |
+
+- The recording input did not drop with the key on in any of the three cases. In the board-full case it was higher; why was not looked into.
+- In the backlog cases most frames took the copy path of section 6 (90 copied against 12 passed on in one board-full request). The pictures kept from those runs open, and match the same channel's picture from the 15 fps run as closely as with the key off.
+- In every run with the key on each channel logged its start-up line once, and the G2D helper's first-frame check passed for the `RGB16` copy (64 sample pixels match).
+- Pictures taken with the key on and off show the same view per channel: luma correlation 0.995-0.998 at 1080p and 0.983-0.998 at 720p, against at most 0.45 with any other channel, and the chroma planes are not swapped. The `RGBx` path's luma is about 1.12 to 1.16 times the direct path's, which is the narrow-range reading described under Problem.
+- Combinations where the key is ignored (one channel per pair, `capture.instant` 1 and 2, `capture.g2d_crop` `false`) saved their pictures as with the key `false` and logged the reason once per channel.
+- The compress call alone, measured with a test program on one 1080p frame: the `RGBx` call 33.6 ms at 4:2:0 and 42.1 ms at 4:2:2, this planar call 29.6 ms and 42.8 ms. Feeding the compressor in bands through the libjpeg API measured 27.2 ms and 34.1 ms with identical output bytes; it needs a new link dependency and is not part of this change.
+
+### Changes
+- `parser.h`: `DEFAULT_CAPTURE_DIRECT_YUV`
+- `parser.cpp`, `util.h`: JSON key, `--capdirectyuv`, normalisation in `check_arg()`, the capture config log line
+- `g2dCrop.h`, `g2dCrop.cpp`: `capture_direct_yuv_enabled()`
+- `videoBin.h`, `videoBin.cpp`: `teeRaw` in front of the converter and the capture pads on it
+- `captureBin.h`, `captureBin.cpp`: the decision and the start-up notice lines, 444 stored as 4:2:2, the `RGB16` caps, `compress_yuy2_to_jpeg()`
+- `test/test_parser_config.cpp`: default, missing key, JSON true/false/1/0, wrong type, independence from `capture.g2d_crop`, command-line normalisation
+- `test/run-capture-g2d-crop-source-check.sh`: the decision, `RGB16` and `teeRaw` only under it, the start-up notice lines, no libjpeg
+- `test/run-capture-src-caps-source-check.sh`: no fixed appsrc caps for the direct path, the `RGB16` relabel, the compressor's checks before `tjCompressFromYUVPlanes()`
+
 ## Testing Checklist
 
 ### 1. Valve Element Test

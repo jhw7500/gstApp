@@ -26,4 +26,13 @@ gboolean g2d_crop_install(GstElement *convert, guint x, guint width, guint heigh
  * 인코더 묶음의 연결(encoderBin)과 묶음 쪽 캡스(videoBin)가 같은 판정을 써야 해서 한 곳에 둔다. */
 gboolean g2d_crop_encoder_enabled(guint pair);
 
+/* turbo 캡처가 이 묶음의 카메라 YUV 를 RGB 로 바꾸지 않고 바로 압축하는가 (#158).
+ *   pair   : 묶음 번호(= 채널 번호 / 2 = CSI 번호)
+ *   reason : NULL 이 아니면 결과의 이유를 담는다. 설정 키 VHL_CAM.capture.direct_yuv 가 켜져
+ *            있는데 FALSE 일 때만 이유 문자열이고, 키가 꺼져 있거나 TRUE 이면 NULL 이다.
+ * 키가 켜져 있고, 캡처가 켜져 있고, 그 묶음에 두 채널이 다 켜져 있으며, 캡처 인코더가 turbo 이고,
+ * capture.g2d_crop 이 켜져 있고, 즉시 캡처(capture.instant 1·2)가 꺼져 있을 때 TRUE.
+ * 영상 묶음의 분기(videoBin)와 캡처 묶음의 캡스·압축(captureBin)이 같은 판정을 써야 해서 한 곳에 둔다. */
+gboolean capture_direct_yuv_enabled(guint pair, const gchar **reason);
+
 #endif /* G2D_CROP_H */

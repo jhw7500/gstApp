@@ -5,6 +5,8 @@
 #   한 묶음에서 한 채널만 켠 구성(비-crop)은 영상 경로가 화소 형식을 고정하지 않는데
 #   캡처 appsrc 는 RGBx 라고 고정 선언했다. turbo 압축이 2바이트 화소 버퍼를 4바이트로
 #   읽어 첫 프레임에서 SIGSEGV 로 멈췄다.
+#   직접 압축(#158)도 crop 구성이지만 카메라 프레임을 그대로 받으므로 같은 방식으로 실제 스트림
+#   캡스를 따르고(형식만 RGB16 으로 바꿔 알린다), YUY2 압축 전에 크기를 확인한다.
 #
 # 무엇을 검사하지 않나
 #   이것은 소스 문자열 판정이다. 실제로 파일이 저장되는지와 색이 맞는지는 보드 시험이 본다.
@@ -82,6 +84,14 @@ if re.search(r'gst_caps_new|"caps"|gst_app_src_set_caps', else_block):
          '영상 경로가 형식을 고정하지 않으므로 실제 스트림 캡스를 따라야 한다')
 checks += 1
 
+# 1b) #158: 직접 압축 구성은 crop 이어도 RGBx 캡스를 정하지 않는다. crop 분기보다 먼저 걸러야 한다.
+m_direct = re.search(r'if\s*\(\s*direct_yuv\s*\)\s*\{(?P<body>[^{}]*)\}\s*else\s+if\s*\(\s*crop_en\s*\)\s*\{\s*srccaps\s*=', init)
+if not m_direct:
+    fail('missing source contract: if (direct_yuv) { ... } else if(crop_en) { srccaps = ... } in CaptureBin::init')
+if re.search(r'gst_caps_new|"caps"|gst_app_src_set_caps', m_direct.group('body')):
+    fail('direct_yuv branch must not set fixed appsrc caps in init — 실제 스트림 캡스를 RGB16 으로 바꿔 따라야 한다')
+checks += 1
+
 # 2) 실제 스트림 캡스로 맞추는 함수가 있고, crop 구성은 건드리지 않으며 한 번만 한다.
 sync = body_of(src, 'static void capture_sync_src_caps(CaptureData *cd, GstCaps *real)')
 if not re.search(r'cd->crop_en', sync):
@@ -94,6 +104,17 @@ if not re.search(r'"framerate"\s*,\s*GST_TYPE_FRACTION\s*,\s*cd->fps', sync):
     fail('capture_sync_src_caps must keep the capture framerate the capsfilter requires')
 if not re.search(r'gst_app_src_set_caps\s*\(', sync):
     fail('capture_sync_src_caps must set the appsrc caps')
+checks += 1
+
+# 2b) #158: crop 구성은 직접 압축일 때만 실제 스트림 캡스를 따르고, 그때만 RGB16 으로 바꿔 알리며
+#     YUV 의 색 정보(colorimetry)를 뺀다. 바꾼 다음에 appsrc 에 넣어야 한다.
+if not re.search(r'\(\s*cd->crop_en\s*&&\s*!cd->direct_yuv\s*\)', sync):
+    fail('capture_sync_src_caps must still skip crop configurations unless direct_yuv is on')
+relabel = re.search(r'if\s*\(\s*cd->direct_yuv\s*\)\s*\{(?P<body>.*?)\}\s*gst_app_src_set_caps', sync, flags=re.DOTALL)
+if (not relabel or sync.count('"RGB16"') != 1
+        or not re.search(r'"format"\s*,\s*G_TYPE_STRING\s*,\s*"RGB16"', relabel.group('body'))
+        or not re.search(r'gst_structure_remove_field\s*\([^;]*"colorimetry"\s*\)', relabel.group('body'))):
+    fail('only direct_yuv may relabel the stream caps as RGB16 and drop colorimetry, before gst_app_src_set_caps')
 checks += 1
 
 # 3) 콜백은 버퍼링 분기보다 먼저 캡스를 맞춘다. 뒤에 두면 PNG 버퍼링 경로가
@@ -148,6 +169,33 @@ size_check = re.search(r'if\s*\(\s*map\.size\s*<\s*\(gsize\)\s*width\s*\*\s*4\s*
 call = comp.find('tjCompress2(')
 if not size_check or call < 0 or size_check.start() > call:
     fail('compress_frame_to_jpeg must reject a buffer smaller than width*4*height before tjCompress2')
+checks += 1
+
+# 7b) #158: YUY2 압축은 형식·모양·버퍼 크기를 확인한 다음에 읽고, 나눈 평면으로 압축한다.
+#     줄 간격과 시작 위치는 비디오 메타를 따르고, 높이는 캡스의 값만 읽는다(G2D 출력은 1088 줄로 채워져 있다).
+yuy2 = body_of(src, 'static unsigned char *compress_yuy2_to_jpeg(GstSample *sample, long *jpeg_size, CaptureData *info)')
+order = [
+    ('format', r'GST_VIDEO_INFO_FORMAT\s*\(\s*&vinfo\s*\)\s*!=\s*GST_VIDEO_FORMAT_RGB16'),
+    ('height from caps', r'const\s+gint\s+h\s*=\s*GST_VIDEO_INFO_HEIGHT\s*\(\s*&vinfo\s*\)\s*;'),
+    ('video meta stride', r'if\s*\(\s*vm\s*\)\s*\{\s*offset\s*=\s*vm->offset\[0\]\s*;\s*stride\s*=\s*vm->stride\[0\]\s*;\s*\}'),
+    ('geometry', r'\(\s*subsamp\s*!=\s*TJSAMP_422\s*&&\s*subsamp\s*!=\s*TJSAMP_420\s*\)\s*\|\|\s*w\s*<=\s*0\s*\|\|\s*h\s*<=\s*0\s*\|\|'
+                 r'\s*\(\s*w\s*%\s*2\s*\)\s*!=\s*0\s*\|\|\s*\(gint64\)\s*stride\s*<\s*\(gint64\)\s*w\s*\*\s*2'),
+    ('map', r'gst_buffer_map\s*\(\s*buffer\s*,\s*&map\s*,\s*GST_MAP_READ\s*\)'),
+    ('mapped size', r'need\s*=\s*\(gsize\)\s*stride\s*\*\s*\(gsize\)\s*\(\s*h\s*-\s*1\s*\)\s*\+\s*\(gsize\)\s*w\s*\*\s*2\s*;'
+                    r'\s*if\s*\(\s*offset\s*>\s*map\.size\s*\|\|\s*map\.size\s*-\s*offset\s*<\s*need\s*\)'),
+    ('split', r'capture_yuy2_row\s*\('),
+    ('compress', r'tjCompressFromYUVPlanes\s*\(\s*info->tjCompressor\s*,\s*planes\s*,\s*w\s*,\s*strides\s*,\s*h\s*,\s*subsamp\s*,'
+                 r'\s*&jpeg_buf\s*,\s*\(unsigned long \*\)\s*jpeg_size\s*,\s*info->quality\s*,\s*TJFLAG_FASTDCT\s*\)'),
+]
+at = -1
+for what, pattern in order:
+    m = re.search(pattern, yuy2)
+    if not m or m.start() < at:
+        fail(f'compress_yuy2_to_jpeg: {what} check missing or out of order (format, geometry and mapped size before reading, '
+             'then split, then tjCompressFromYUVPlanes with the same quality and TJFLAG_FASTDCT)')
+    at = m.start()
+if len(re.findall(r'for\s*\(\s*gint\s+r\s*=\s*0\s*;\s*r\s*<\s*h\s*;', yuy2)) != 2:
+    fail('compress_yuy2_to_jpeg must read only the caps height (r < h) in both the 4:2:2 and 4:2:0 loops')
 checks += 1
 
 print(f'capture src caps source contract: {checks} checks -> PASSED')
