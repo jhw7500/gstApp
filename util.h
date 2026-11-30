@@ -208,6 +208,7 @@ typedef struct _CmdArg
     gchar *enc;
     const gchar *muxer;
     gboolean dual_enc;
+    gboolean g2d_crop;   // encoder-bin channel crop done by G2D instead of videocrop; default on (#157)
     gint rtsp_factory_latency_ms;
     gint rtsp_appsink_max_buffers;
     gint rtsp_factory_queue_max_buffers;

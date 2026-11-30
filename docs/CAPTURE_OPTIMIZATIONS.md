@@ -260,13 +260,94 @@ G2D honouring the crop meta is behaviour observed on this BSP, not a documented 
 - Recorded frames were checked for shifted lines in the 30 fps runs (720 frames per checked channel, against a still scene): none in either setting.
 
 ### Changes
-- `g2dCrop.h`, `g2dCrop.cpp`: the pad-probe helper (also meant for the recording path, issue #157)
+- `g2dCrop.h`, `g2dCrop.cpp`: the pad-probe helper (the encoder bin uses it too, see section 7)
 - `parser.h`: `DEFAULT_CAPTURE_G2D_CROP`
 - `parser.cpp`: JSON key, `--capg2dcrop`, normalisation in `check_arg()`
 - `captureBin.cpp`: link selection, caps pinning, helper installation, the copy rule for a backlog (`capture_g2d_detach_if_busy`, `capture_task_release_sample`)
 - `captureBin.h`: per-channel `g2d_out` and held mark, per-request zero-copy and copy counts
 - `test/test_parser_config.cpp`: default, JSON true/false/0, wrong type, command-line normalisation
 - `test/run-capture-g2d-crop-source-check.sh`: link shape, caps pinning, crop half, buffer release order, the backlog rule
+
+## 7. G2D Channel Crop in the Encoder Bin (`--g2dcrop` / JSON `g2d_crop`)
+
+This is the recording and streaming side of section 6. It is a separate key: `VHL_CAM.g2d_crop` for the encoder bin, `VHL_CAM.capture.g2d_crop` for capture.
+
+### Problem
+In the dual-wide config each channel's encoder bin was `queue -> videocrop -> imxvideoconvert_g2d -> (videorate) -> capsfilter -> encoder`. `videocrop` copied one channel out of every double-width frame on the CPU, for as long as recording or streaming ran: about 19% of one core per channel at 1080p 15 fps.
+
+### Solution
+`VHL_CAM.g2d_crop` (JSON boolean) or `--g2dcrop` chooses who crops.
+
+- **The default is `true`.** `videocrop` is left out of the link and the helper of section 6 (`g2d_crop_install()`) is put on the G2D element, so G2D crops while it converts. The capsfilter in front of the encoder pins one channel's size and pixel aspect ratio 1/1.
+- Set `false` to get the previous `videocrop` link back.
+- The new link is used only when the pair has both channels on, text overlay is off and `dual_enc` is off. The overlay links and the `dual_enc` config keep `videocrop`. With one channel per pair there is nothing to crop.
+- A missing key means the default; older config files do not have it.
+- `g2d_crop_encoder_enabled()` in `g2dCrop.cpp` holds that decision in one place, because two places must agree on it: the encoder bin link and the bundle caps below.
+
+### Bundle caps
+Without `videocrop`, the G2D element in the encoder bin negotiates the pixel aspect ratio with the element upstream. Left alone, the double-width caps came out with pixel aspect ratio 1/2147483647 (seen with a test build; the recorded files still had 1:1). So when the encoder bins of a pair crop with G2D, `videoBin.cpp` pins pixel aspect ratio 1/1 in that pair's bundle caps, and the fps-change path keeps whatever pixel aspect ratio those caps carry.
+
+### Runtime commands
+Two runtime commands reach the elements this link depends on.
+
+- `set fps rec <ch> <fps>` and `set fps main <fps>` rewrite the caps of the capsfilter in front of the encoder. `EncoderBin::setFps` copies the current caps and replaces only the frame rate, so the size and pixel aspect ratio pinned above stay. When it built new caps instead, the pin was gone after the command.
+- `set rotate rec <n>` is not applied to a channel that G2D crops, and the command says so in the log. With the `videocrop` link the G2D element has the same size and format on both sides and the command does not change the picture. With G2D drawing every frame the property would take effect, and 90 or 270 degrees would be squeezed into the pinned channel size.
+
+Measured on one board (2026-11-30, 1080p 15 fps, four channels, recording only), on the one-minute segment after each command:
+
+| Command | `g2d_crop` | Recorded segment of ch0 |
+|---|---|---|
+| `set fps rec 0 10` | `false` | 1920x1080, 10 fps, pixel aspect ratio 1:1 |
+| `set fps rec 0 10` | `true`, new caps built in `setFps` | 1920x1080, 10 fps, pixel aspect ratio 2:1 (same picture, shown at double width) |
+| `set fps rec 0 10` | `true` | 1920x1080, 10 fps, pixel aspect ratio 1:1 |
+| `set rotate rec 2`, then `1` | `false` | picture unchanged (correlation with the segment before: 1.000 and 1.000) |
+| `set rotate rec 2`, then `1` | `true`, rotation written to the G2D element | picture rotated (0.007 and 0.055) |
+| `set rotate rec 2`, then `1` | `true` | picture unchanged (0.996 and 0.996) |
+
+After `set fps main 10` all four channels stayed 1920x1080 with pixel aspect ratio 1:1 in both settings.
+
+### Measured (2026-11-30, one board, application started alone)
+Four channels in two dual-wide pairs, HEVC recording to memory, RTSP and capture off, 26-second window.
+
+| Resolution | `g2d_crop` | gstApp CPU (one core = 100%) | Board CPU (four cores = 100%) | Recording input |
+|---|---|---|---|---|
+| 1280x720, 15 fps | `false` | 42.1% | 13.7% | 15.0 fps |
+| 1280x720, 15 fps | `true` | 15.0% | 6.6% | 15.0 fps |
+| 1920x1080, 15 fps | `false` | 82.2% | 24.1% | 15.0 fps |
+| 1920x1080, 15 fps | `true` | 16.7% | 7.1% | 15.0 fps |
+| 1920x1080, 30 fps | `false` | 156.5% | 53.2% | 29.9 fps (one pair), 27.6 fps (the other) |
+| 1920x1080, 30 fps | `true` | 30.0% | 11.5% | 29.9 fps (one pair), 27.0 fps (the other) |
+
+- The recorded files have the same codec, resolution, pixel aspect ratio (1:1) and frame count in both settings. Decoding them and counting frames that differ from the one before gives the same rate in both settings: 14.97 and 14.98 per second at 720p, 15.00 and 15.02 at 1080p 15 fps, 29.86 and 29.92 for the full-rate pair at 30 fps.
+- On this board one pair receives about 27 frames a second from the camera at 30 fps in both settings; the difference between 27.6 and 27.0 matches the difference in frames arriving at the CSI receiver in the two runs, so it is not a loss in the crop.
+- A build with counters added to the helper showed three input memories in use after 30, 300 and 600 frames and none freed (the pool reuses its buffers), no original held when the next frame arrived, pixel aspect ratio 1/1 on both sides of the G2D element, and nothing held at shutdown after 1,734 frames in and 1,734 out.
+- One channel per pair records as before; the helper is not installed there.
+- In a full-service measurement with an earlier test build, which released the original buffer one frame late, four channels at 1080p 30 fps repeated about 6% of the frames. That did not show in the runs above.
+- The full service was tried again on a second board with this implementation. With `false`, 1080p 30 fps measured the load of the released build (board 73.6%, gstApp 180.6%). The `true` case could not be measured: that board's cameras failed to initialise on four starts in a row, a failure that had also appeared once before the `false` run, and the service's recovery ended in a reboot. On the starts where one pair came up, the helper cropped that pair and its first-frame check passed. So the 6% repeat has not been measured again in the full service.
+
+### Measured with capture running too (same day, both keys together)
+Recording on, turbo capture of every frame in 4.5-second requests, five requests per run. "Recording input" is taken during the capture requests.
+
+| Case | Both keys | Recording input | gstApp CPU | Board CPU | Capture frames saved |
+|---|---|---|---|---|---|
+| 1080p 15 fps, four channels, 4:2:0 | `false` | 14.5-14.7 fps | 302.3% | 83.9% | 335 of 335 per channel |
+| 1080p 15 fps, four channels, 4:2:0 | `true` | 14.8 fps | 203.1% | 60.1% | 335 of 335 per channel |
+| 1080p 30 fps, one pair, 4:4:4 (capture behind) | `false` | 28.9 fps | 296.0% | 82.4% | 429-440 of 675 per channel |
+| 1080p 30 fps, one pair, 4:4:4 (capture behind) | `true` | 28.8 fps | 252.5% | 73.5% | 439-443 of 675 per channel |
+| 1080p 30 fps, four channels, 4:2:0 (board full) | `false` | 18.0 fps | 347.8% | 98.2% | 1,206 of 2,700 |
+| 1080p 30 fps, four channels, 4:2:0 (board full) | `true` | 18.0 fps | 318.3% | 97.9% | 1,250 of 2,700 |
+
+### Not explained: ISI interrupts
+While G2D crops, the ISI interrupt count rises far above the frame rate: none extra at 15 fps recording alone, about 3,300 a second per ISI at 30 fps recording alone, about 40,000 a second per ISI in the board-full case above (5.2% of the board's CPU time in interrupt handling, against 1.9% with both keys off). The recording input did not drop, and no recorded frame had shifted lines (720 frames per checked channel against a still scene, in the board-full case too). The driver enables the ISI's buffer overflow, excess overflow and panic interrupts besides the frame interrupt; which of them fires here was not read on the board. It is not particular to the G2D crop: on the second board, the full service at 1080p 30 fps with `false` (the `videocrop` path, 73.6% board load) already counted about 7,000 a second per ISI.
+
+### Changes
+- `g2dCrop.h`, `g2dCrop.cpp`: `g2d_crop_encoder_enabled()`
+- `parser.h`: `DEFAULT_G2D_CROP`
+- `parser.cpp`, `util.h`: JSON key, `--g2dcrop`, normalisation in `check_arg()`
+- `encoderBin.cpp`: link selection, caps pinning, helper installation, the `crop_out` trace point, the runtime fps and rotation commands
+- `videoBin.cpp`: pixel aspect ratio in the bundle caps
+- `test/test_parser_config.cpp`: default, JSON true/false/0, independence from the capture key, wrong type, command-line normalisation
+- `test/run-encoder-g2d-crop-source-check.sh`: the decision, both links, caps pinning, crop half, bundle caps, the runtime fps and rotation commands
 
 ## Testing Checklist
 

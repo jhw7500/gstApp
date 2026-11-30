@@ -134,6 +134,7 @@
 #define DEFAULT_CAPTURE_SUBSAMPLING 420
 // 두 채널 묶음의 채널 잘라내기를 G2D 에 맡긴다: 1=켬(기본), 0=videocrop 의 CPU 복사 (#156)
 #define DEFAULT_CAPTURE_G2D_CROP 1
+#define DEFAULT_G2D_CROP 1   // 녹화·스트리밍 인코더 묶음의 채널 잘라내기를 G2D 가 한다 (#157)
 // [instant-snapshot] cap.instant modes
 #define CAP_INSTANT_OFF   0   // no probe; behavior identical to before the feature
 #define CAP_INSTANT_REF   1   // ref-hold: ~0 idle CPU, pins one shared G2D pool buffer

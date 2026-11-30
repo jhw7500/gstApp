@@ -19,4 +19,11 @@
 gboolean g2d_crop_install(GstElement *convert, guint x, guint width, guint height,
                           const gchar *tag, guint ch);
 
+/* 녹화·스트리밍 인코더 묶음이 이 도우미로 잘라내는 구성인가 (#157).
+ *   pair : 묶음 번호(= 채널 번호 / 2 = CSI 번호)
+ * 설정 키 VHL_CAM.g2d_crop 이 켜져 있고, 그 묶음에 두 채널이 다 켜져 있으며,
+ * 글자 덧씌우기와 인코더 분리 구성(dual_enc)이 아닐 때 TRUE.
+ * 인코더 묶음의 연결(encoderBin)과 묶음 쪽 캡스(videoBin)가 같은 판정을 써야 해서 한 곳에 둔다. */
+gboolean g2d_crop_encoder_enabled(guint pair);
+
 #endif /* G2D_CROP_H */

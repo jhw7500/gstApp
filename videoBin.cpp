@@ -11,6 +11,7 @@
  */
 
 #include "videoBin.h"
+#include "g2dCrop.h"
 #include "max9296Controls.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -462,6 +463,9 @@ void VideoBin::setFps(guint16 fps) {
   gint width = 0, height = 0;
   gst_structure_get_int(s, "width", &width);
   gst_structure_get_int(s, "height", &height);
+  // #157: 묶음 캡스에 화소 비율을 고정해 둔 구성이면 fps 를 바꿀 때도 그대로 둔다.
+  gint par_n = 0, par_d = 0;
+  const gboolean has_par = gst_structure_get_fraction(s, "pixel-aspect-ratio", &par_n, &par_d);
   gst_caps_unref(old_caps);
 
   if (width <= 0 || height <= 0) {
@@ -474,6 +478,8 @@ void VideoBin::setFps(guint16 fps) {
       "width", G_TYPE_INT, width,
       "height", G_TYPE_INT, height,
       "framerate", GST_TYPE_FRACTION, (gint)fps, 1, NULL);
+  if (has_par)
+    gst_caps_set_simple(new_caps, "pixel-aspect-ratio", GST_TYPE_FRACTION, par_n, par_d, NULL);
 
   /* v4l2src 는 스트리밍 중 caps 재협상을 지원하지 않는다. PLAYING 상태에서
    * capsfilter 를 바꾸면 현재 고정된 caps 와 교집합이 없어 협상이 실패하고
@@ -993,6 +999,10 @@ gboolean VideoBin::build(guint8 csiNum) {
                                //"interlace-mode", G_TYPE_STRING, "progressive",
                                //"pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1,
                                NULL);
+    // #157: 인코더 묶음이 G2D 로 잘라내면 videocrop 이 없어 화소 비율이 위쪽으로 협상된다.
+    // 고정하지 않으면 이 캡스의 화소 비율이 1/2147483647 로 잡힌다(보드에서 확인). 1:1 로 고정한다.
+    if (g2d_crop_encoder_enabled(csiNum))
+      gst_caps_set_simple(caps, "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, NULL);
 
     ret = gst_element_link_many(be.src, be.watchdog, be.convert, be.capsfilter,
                                 be.teeCrop, NULL);
