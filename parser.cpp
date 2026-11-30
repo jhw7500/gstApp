@@ -903,7 +903,7 @@ gint ParserClass::arg_parser(int *argc, char **argv[]) {
       {"capinstant", 0, 0, G_OPTION_ARG_INT, &arg.cap.instant,
        "instant-snapshot single capture: 0=off, 1=ref-hold(light), 2=deep-copy(safe), default(0)", "INT"},
       {"capsubsamp", 0, 0, G_OPTION_ARG_INT, &arg.cap.subsampling,
-       "turbo capture chroma subsampling: 444, 422 or 420, default(420)", "INT"},
+       "turbo capture chroma subsampling: 444, 422 or 420, default(444)", "INT"},
       {"capg2dcrop", 0, 0, G_OPTION_ARG_INT, &arg.cap.g2d_crop,
        "capture: G2D crops the channel out of a dual-wide frame: 1(default) or 0(videocrop CPU copy)", "INT"},
       {"capdir", 'I', 0, G_OPTION_ARG_STRING, &arg.cap.path,

@@ -54,14 +54,17 @@ static void capture_g2d_crop_pin_caps(GstCaps *caps)
                         "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, NULL);
 }
 
-// cap.subsampling(444/422/420)을 TurboJPEG 상수로 바꾼다. check_arg() 가 값을 걸러 주고,
-// 그 밖의 값은 기본값과 같은 4:2:0 으로 둔다 (#153).
+// cap.subsampling(444/422/420)을 TurboJPEG 상수로 바꾼다 (#153). check_arg() 가 값을 걸러 주고,
+// 그 밖의 값은 기본값으로 둔다. 기본값을 여기에 한 번 더 적지 않고 parser.h 의 정의를 따른다 (#160).
+G_STATIC_ASSERT(DEFAULT_CAPTURE_SUBSAMPLING == 444 || DEFAULT_CAPTURE_SUBSAMPLING == 422 ||
+                DEFAULT_CAPTURE_SUBSAMPLING == 420);
 static int capture_subsampling_to_tjsamp(gint subsampling)
 {
     switch (subsampling) {
     case 444: return TJSAMP_444;
     case 422: return TJSAMP_422;
-    default:  return TJSAMP_420;
+    case 420: return TJSAMP_420;
+    default:  return capture_subsampling_to_tjsamp(DEFAULT_CAPTURE_SUBSAMPLING);
     }
 }
 
