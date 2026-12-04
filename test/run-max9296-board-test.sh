@@ -129,7 +129,7 @@ now_ms() {
 detect_clock() {
     if [ -n "${EPOCHREALTIME:-}" ]; then
         CLOCK_SOURCE="EPOCHREALTIME (us)"
-    elif date +%s%N 2>/dev/null | grep -qE '^[0-9]+$'; then
+    elif date +%s%N 2>/dev/null | grep -E '^[0-9]+$' >/dev/null; then
         CLOCK_SOURCE="date +%s%N (ns)"
     else
         CLOCK_SOURCE="/proc/uptime (10ms)"
@@ -869,7 +869,7 @@ scenario_7() {
 
     local unload_ms="n/a" cycle_method="none"
     if command -v modprobe >/dev/null 2>&1 &&
-        lsmod 2>/dev/null | grep -q "^${MAX9296_MODULE} "; then
+        lsmod 2>/dev/null | grep "^${MAX9296_MODULE} " >/dev/null; then
         local t0
         t0=$(now_ms)
         # A bare modprobe -r cannot unload this module: the media device holds
@@ -887,7 +887,7 @@ scenario_7() {
                 # re-probing, and checking immediately races that.  Timing is
                 # taken first so the wait does not inflate it.
                 sleep 3
-                lsmod 2>/dev/null | grep -q "^${MAX9296_MODULE} " ||
+                lsmod 2>/dev/null | grep "^${MAX9296_MODULE} " >/dev/null ||
                     unload_ms="reset-failed"
             else
                 unload_ms="reset-failed"
@@ -897,7 +897,7 @@ scenario_7() {
             unload_ms=$(( $(now_ms) - t0 ))
             modprobe "$MAX9296_MODULE" >/dev/null 2>&1
             sleep 2
-            lsmod 2>/dev/null | grep -q "^${MAX9296_MODULE} " ||
+            lsmod 2>/dev/null | grep "^${MAX9296_MODULE} " >/dev/null ||
                 unload_ms="reload-failed"
         else
             cycle_method="blocked"

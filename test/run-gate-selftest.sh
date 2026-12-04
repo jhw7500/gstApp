@@ -71,7 +71,7 @@ run_case() {                    # $1=이름 $2=기대 $3=치환할 줄(빈 문�
     local name=$1 want=$2 line=$3
     local d="$WORK/case"
     rm -rf "$d"; mkdir -p "$d"
-    cp -r test "$d/test"
+    cp -R test "$d/test"
     rm -f "$d/test/$(basename "$0")"     # 자기 자신은 대상에서 뺀다
     python3 - "$d/test/$(basename "$BASE")" "$ORIG_LINE" "$line" <<'PY'
 import sys
@@ -86,7 +86,7 @@ PY
     out=$(bash "$d/test/$(basename "$GATE")" 2>&1) && rc=0 || rc=$?
     if [ "$rc" -eq 0 ]; then
         got=ACCEPT
-    elif printf '%s' "$out" | grep -q '스테이징'; then
+    elif printf '%s' "$out" | grep '스테이징' >/dev/null; then
         got=REJECT
     else
         # cp 판정이 아닌 다른 검사가 깨졌다. 이 시험이 무엇을 재는지 알 수 없으므로
