@@ -47,7 +47,7 @@ size_t max9296_zoom_build_controls(uint8_t enabled_slots,
                                    uint32_t common_dz,
                                    const Max9296ZoomCenter centers[2],
                                    Max9296ControlWrite controls[5]);
-uint32_t max9296_mode_total_fps_limit(uint32_t width, uint32_t height);
+bool max9296_mode_supported(uint32_t width, uint32_t height);
 uint8_t max9296_crop_enable_normalize(uint8_t present,
                                       uint8_t boolean_type,
                                       int value,

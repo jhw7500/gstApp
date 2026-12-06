@@ -101,13 +101,15 @@ static void test_rejects_nonexistent_slot_masks(void)
     CHECK(max9296_zoom_build_controls(3, 100, centers, NULL) == 0);
 }
 
-static void test_reports_supported_resolution_fps_limits(void)
+static void test_reports_supported_resolutions(void)
 {
-    CHECK(max9296_mode_total_fps_limit(640, 360) == 240);
-    CHECK(max9296_mode_total_fps_limit(1280, 720) == 240);
-    CHECK(max9296_mode_total_fps_limit(1920, 1080) == 180);
-    CHECK(max9296_mode_total_fps_limit(640, 720) == 0);
-    CHECK(max9296_mode_total_fps_limit(1280, 360) == 0);
+    CHECK(max9296_mode_supported(640, 360));
+    CHECK(max9296_mode_supported(1280, 720));
+    CHECK(max9296_mode_supported(1920, 1080));
+    CHECK(!max9296_mode_supported(640, 720));
+    CHECK(!max9296_mode_supported(1280, 360));
+    CHECK(!max9296_mode_supported(3840, 1080));
+    CHECK(!max9296_mode_supported(0, 0));
 }
 
 static void test_normalizes_strict_crop_enable_boolean(void)
@@ -205,7 +207,7 @@ int main(void)
     test_builds_one_common_factor_and_dual_slot_centers();
     test_single_mode_uses_common_factor_and_active_local_center();
     test_rejects_nonexistent_slot_masks();
-    test_reports_supported_resolution_fps_limits();
+    test_reports_supported_resolutions();
     test_normalizes_strict_crop_enable_boolean();
     test_builds_enable_first_and_sanitized_crop_tuple();
     test_selects_high_fps_exposure_policy();

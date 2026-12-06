@@ -33,3 +33,14 @@ if ! rg -F -- 'gboolean crop_en[2];' "$repo_dir/util.h" >/dev/null; then
     echo "FAIL: GStreamer crop_en state was removed or aliased" >&2
     exit 1
 fi
+
+if rg -e 'total_fps' -e 'max fps over' "$repo_dir/parser.cpp" >/dev/null; then
+    echo "FAIL: parser limits the sum of channel fps again (#165)" >&2
+    exit 1
+fi
+
+if ! rg -F -- '!max9296_mode_supported(arg.width, arg.height)' \
+    "$repo_dir/parser.cpp" >/dev/null; then
+    echo "FAIL: parser no longer rejects unsupported resolutions" >&2
+    exit 1
+fi

@@ -70,14 +70,11 @@ size_t max9296_zoom_build_controls(uint8_t enabled_slots,
     return count;
 }
 
-uint32_t max9296_mode_total_fps_limit(uint32_t width, uint32_t height)
+bool max9296_mode_supported(uint32_t width, uint32_t height)
 {
-    if ((width == 640 && height == 360) ||
-        (width == 1280 && height == 720))
-        return 240;
-    if (width == 1920 && height == 1080)
-        return 180;
-    return 0;
+    return (width == 640 && height == 360) ||
+           (width == 1280 && height == 720) ||
+           (width == 1920 && height == 1080);
 }
 
 uint8_t max9296_crop_enable_normalize(uint8_t present,

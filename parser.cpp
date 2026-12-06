@@ -1512,51 +1512,17 @@ gint ParserClass::check_arg() {
           arg.cap.direct_yuv);
   }
 
-  gint total_fps = 0;
-
-  for (i = 0; i < MAX_CHANNEL; i++) {
-    if (!arg.cam[i].enable)
-      continue;
-
-    if (arg.dual_enc) {
-      if (arg.stream_en[STREAM_REC])
-        total_fps += arg.fps[STREAM_REC][i];
-      if (arg.stream_en[STREAM_RTSP])
-        total_fps += arg.fps[STREAM_RTSP][i];
-    } else {
-      if (arg.stream_en[STREAM_REC])
-        total_fps += arg.fps[STREAM_REC][i];
-      else if (arg.stream_en[STREAM_RTSP])
-        total_fps += arg.fps[STREAM_RTSP][i];
-    }
-  }
-
-  total_fps += arg.stream_en[STREAM_CAP] * 0;
-  total_fps += arg.audio_en * 0;
-
   if (arg.duration < 1) {
     __LOG(LOG_CRIT, "[%s][%s:%d] recording duration %d not supported", LOG_KEY,
           _FILE_, __LINE__, arg.duration);
     return -1;
   }
 
-  const uint32_t mode_fps_limit =
-      max9296_mode_total_fps_limit(arg.width, arg.height);
-  if (mode_fps_limit == 0) {
+  if (!max9296_mode_supported(arg.width, arg.height)) {
     __LOG(LOG_CRIT, "[%s][%s:%d] resolution %dx%d not supported", LOG_KEY,
           _FILE_, __LINE__, arg.width, arg.height);
     return -1;
   }
-  if ((uint32_t)total_fps > mode_fps_limit) {
-    __LOG(LOG_CRIT,
-          "[%s][%s:%d] %dx%d max fps over: total_fps(%d) > limit(%u)",
-          LOG_KEY, _FILE_, __LINE__, arg.width, arg.height, total_fps,
-          mode_fps_limit);
-    return -1;
-  }
-
-  __LOG(LOG_INFO, "[%s][%s:%d] total_fps : %d", LOG_KEY, _FILE_, __LINE__,
-        total_fps);
 
   return 0;
 }
