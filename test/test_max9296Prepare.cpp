@@ -193,8 +193,6 @@ static void test_rejects_invalid_request_tuples(void)
     input.channel_enabled[0] = 1;
     input.fps[0] = 0;
     CHECK(max9296_prepare_build_targets(&input, target) == -EINVAL);
-    input.fps[0] = 121;
-    CHECK(max9296_prepare_build_targets(&input, target) == -EINVAL);
     input = base_input();
     input.channel_enabled[0] = 1;
     input.channel_enabled[2] = 1;
@@ -202,30 +200,40 @@ static void test_rejects_invalid_request_tuples(void)
     CHECK(max9296_prepare_build_targets(&input, target) == -EINVAL);
 }
 
-static void test_applies_resolution_specific_fps_limits(void)
+/* #165: the driver's prepare store owns the per-resolution fps ceiling, so the
+ * app passes any nonzero fps through unchanged. */
+static void test_leaves_fps_ceiling_to_driver(void)
 {
     Max9296PrepareInput input = base_input();
     Max9296PrepareTarget target[2] = {};
 
     input.channel_enabled[0] = 1;
-    input.fps[0] = 30;
-    CHECK(max9296_prepare_build_targets(&input, target) == 0);
     input.fps[0] = 31;
-    CHECK(max9296_prepare_build_targets(&input, target) == -EINVAL);
+    CHECK(max9296_prepare_build_targets(&input, target) == 0);
+    CHECK(target[0].fps == 31);
+    input.fps[0] = 60;
+    CHECK(max9296_prepare_build_targets(&input, target) == 0);
+    CHECK(target[0].fps == 60);
 
     input.width = 1280;
     input.height = 720;
-    input.fps[0] = 60;
-    CHECK(max9296_prepare_build_targets(&input, target) == 0);
     input.fps[0] = 61;
-    CHECK(max9296_prepare_build_targets(&input, target) == -EINVAL);
+    CHECK(max9296_prepare_build_targets(&input, target) == 0);
+    CHECK(target[0].fps == 61);
+    input.fps[0] = 120;
+    CHECK(max9296_prepare_build_targets(&input, target) == 0);
+    CHECK(target[0].fps == 120);
 
     input.width = 640;
     input.height = 360;
-    input.fps[0] = 120;
-    CHECK(max9296_prepare_build_targets(&input, target) == 0);
-
     input.fps[0] = 121;
+    CHECK(max9296_prepare_build_targets(&input, target) == 0);
+    CHECK(target[0].fps == 121);
+    input.fps[0] = 240;
+    CHECK(max9296_prepare_build_targets(&input, target) == 0);
+    CHECK(target[0].fps == 240);
+
+    input.fps[0] = 0;
     CHECK(max9296_prepare_build_targets(&input, target) == -EINVAL);
 }
 
@@ -1574,7 +1582,7 @@ int main(void)
     test_builds_left_and_right_single_targets();
     test_accepts_disabled_csi_with_unusable_fps();
     test_rejects_invalid_request_tuples();
-    test_applies_resolution_specific_fps_limits();
+    test_leaves_fps_ceiling_to_driver();
     test_parses_ready_and_consumed_samples();
     test_parses_reordered_future_and_idle_samples();
     test_rejects_malformed_status_samples();
