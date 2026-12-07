@@ -175,9 +175,6 @@
 #define DEFAULT_CAPTURE_PATH   "/mnt/sd_cam/capture"
 #endif
 
-#define MAX_FPS_HD  240
-#define MAX_FPS_FHD 180
-
 #define CFI_SEND_DATA_LEN   50
 #define CFI_RECV_DATA_LEN   18
 #define CFI_VERSION         0x300

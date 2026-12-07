@@ -445,11 +445,9 @@ fi
 pkill -x killcam 2>/dev/null
 sleep 2
 
-# fps 예산 (max9296Controls.cpp: 360p/720p=240, 1080p=180, 그 외 미지원)
-budget=0
+# 앱이 지원하는 해상도 (max9296Controls.cpp max9296_mode_supported). 채널 fps 합계 한도는 없다.
 case "${W}x${H}" in
-640x360 | 1280x720) budget=240 ;;
-1920x1080) budget=180 ;;
+640x360 | 1280x720 | 1920x1080) ;;
 *)
 	log "!! ${W}x${H} 는 앱이 지원하지 않는 해상도다 (640x360/1280x720/1920x1080 만)"
 	exit 4
@@ -461,12 +459,7 @@ log "### 사전 점검 - 모드 지원 여부"
 SUPPORTED=""
 for combo in $COMBOS; do
 	nch=$(combo_flags "$combo" | tr ' ' '\n' | grep -c true)
-	total=$((nch * FPS))
-	log "[$combo] 채널 ${nch}개, total_fps=$total / 예산 $budget"
-	if [ "$total" -gt "$budget" ]; then
-		log "  !! fps 예산 초과 - 앱이 기동을 거부한다. 건너뜀"
-		continue
-	fi
+	log "[$combo] 채널 ${nch}개, 채널당 ${FPS}fps"
 	if check_support "$combo"; then
 		SUPPORTED="$SUPPORTED $combo"
 	else
