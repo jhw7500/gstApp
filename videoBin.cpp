@@ -466,11 +466,14 @@ void VideoBin::setFps(guint16 fps) {
   // #157: 묶음 캡스에 화소 비율을 고정해 둔 구성이면 fps 를 바꿀 때도 그대로 둔다.
   gint par_n = 0, par_d = 0;
   const gboolean has_par = gst_structure_get_fraction(s, "pixel-aspect-ratio", &par_n, &par_d);
+  // #168: G2D 복사 묶음은 형식(RGB16 표기)을 고정해 두었다. 빠지면 G2D 가 RGBx 로 바꿔 색이 깨진다.
+  gchar *format = g_strdup(gst_structure_get_string(s, "format"));
   gst_caps_unref(old_caps);
 
   if (width <= 0 || height <= 0) {
     __LOG(LOG_ERR, "[GST][%s:%d] csi%d invalid caps (%dx%d), fps unchanged",
           _FILE_, __LINE__, videoData.csi, width, height);
+    g_free(format);
     return;
   }
 
@@ -480,6 +483,20 @@ void VideoBin::setFps(guint16 fps) {
       "framerate", GST_TYPE_FRACTION, (gint)fps, 1, NULL);
   if (has_par)
     gst_caps_set_simple(new_caps, "pixel-aspect-ratio", GST_TYPE_FRACTION, par_n, par_d, NULL);
+  if (format)
+    gst_caps_set_simple(new_caps, "format", G_TYPE_STRING, format, NULL);
+  g_free(format);
+  // #168: 복사 묶음의 앞쪽 고정 캡스도 같은 fps 로 바꾼다(형식·크기는 그대로).
+  GstCaps *new_pin = NULL;
+  if (be.copyPin) {
+    GstCaps *old_pin = NULL;
+    g_object_get(be.copyPin, "caps", &old_pin, NULL);
+    if (old_pin) {
+      new_pin = gst_caps_copy(old_pin);
+      gst_caps_unref(old_pin);
+      gst_caps_set_simple(new_pin, "framerate", GST_TYPE_FRACTION, (gint)fps, 1, NULL);
+    }
+  }
 
   /* v4l2src 는 스트리밍 중 caps 재협상을 지원하지 않는다. PLAYING 상태에서
    * capsfilter 를 바꾸면 현재 고정된 caps 와 교집합이 없어 협상이 실패하고
@@ -490,6 +507,7 @@ void VideoBin::setFps(guint16 fps) {
     __LOG(LOG_ERR, "[GST][%s:%d] csi%d set READY failed, fps unchanged", _FILE_,
           __LINE__, videoData.csi);
     gst_caps_unref(new_caps);
+    if (new_pin) gst_caps_unref(new_pin);
     return;
   }
   /* 스트리밍 스레드가 완전히 멈춘 뒤에 caps 를 교체해야 한다. 전환이
@@ -502,12 +520,17 @@ void VideoBin::setFps(guint16 fps) {
     __LOG(LOG_ERR, "[GST][%s:%d] csi%d READY not reached (state:%s), fps unchanged",
           _FILE_, __LINE__, videoData.csi, gst_element_state_get_name(cur_state));
     gst_caps_unref(new_caps);
+    if (new_pin) gst_caps_unref(new_pin);
     gst_element_sync_state_with_parent(be.bin);
     return;
   }
 
   g_object_set(be.capsfilter, "caps", new_caps, NULL);
   gst_caps_unref(new_caps);
+  if (new_pin) {
+    g_object_set(be.copyPin, "caps", new_pin, NULL);
+    gst_caps_unref(new_pin);
+  }
 
   if (!gst_element_sync_state_with_parent(be.bin)) {
     __LOG(LOG_ERR, "[GST][%s:%d] csi%d resume to parent state failed", _FILE_,
@@ -614,6 +637,8 @@ gboolean VideoBin::addBinCaptureSrcPad(guint8 ch) {
 VideoBin::VideoBin() {
   __LOG(LOG_INFO, "[GST][%s:%d] %s", _FILE_, __LINE__, __FUNCTION__);
   be.bin = NULL;
+  be.copyPin = NULL;   // build() 가 일찍 끝나도 setFps 가 읽는다 (#168)
+  be.copySet = NULL;
   srcRecordPad = NULL;
   srcRtspPad = NULL;
 }
@@ -956,6 +981,26 @@ gboolean VideoBin::build(guint8 csiNum) {
           _FILE_, __LINE__, csiNum);
     return ret;
   }
+  // #168: G2D 묶음 단계가 색 변환 없이 복사만 하는 묶음은 변환 앞에 고정 capsfilter 와 capssetter 를 둔다.
+  // capssetter 는 위쪽 질의에 조건을 넘기지 않으므로 카메라 출력(YUY2·크기·fps)을 앞에서 고정해야 협상된다.
+  // 그 밖의 묶음은 요소를 만들지 않아 연결이 지금과 같다.
+  const gchar *g2d_copy_off = NULL;
+  const gboolean g2d_copy = g2d_copy_enabled(csiNum, &g2d_copy_off);
+  be.copyPin = NULL;
+  be.copySet = NULL;
+  if (g2d_copy) {
+    be.copyPin = gst_element_factory_make("capsfilter", "copyPin");
+    be.copySet = gst_element_factory_make("capssetter", "copySet");
+    if (!be.copyPin || !be.copySet ||
+        !gst_bin_add(GST_BIN(be.bin), be.copyPin) || !gst_bin_add(GST_BIN(be.bin), be.copySet)) {
+      __LOG(LOG_CRIT, "[GST][%s:%d] csi%d g2d copy capsfilter/capssetter create error",
+            _FILE_, __LINE__, csiNum);
+      return ret;
+    }
+  } else if (g2d_copy_off && crop_en) {
+    __LOG(LOG_NOTICE, "[GST][%s:%d] csi%d g2d_copy ignored: %s - converting to RGBx as with the key off",
+          _FILE_, __LINE__, csiNum, g2d_copy_off);
+  }
 
   g_object_set(
       be.src, "io-mode", cmdArg.ioMode,
@@ -1016,10 +1061,32 @@ gboolean VideoBin::build(guint8 csiNum) {
     if (g2d_crop_encoder_enabled(csiNum))
       gst_caps_set_simple(caps, "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, NULL);
 
+    // #168: 카메라 YUY2 를 같은 2바이트 화소인 RGB16 이라고 알려 G2D 묶음 단계가 색 변환 없이 복사만 하게 한다.
+    // 채널을 잘라낸 뒤 encoderBin 이 인코더 앞에서 YUY2 로 되돌리고, 캡처는 captureBin 의 G2D 가 RGBx 로 바꾼다.
+    if (g2d_copy) {
+      GstCaps *pin = gst_caps_copy(caps);
+      gst_structure_remove_field(gst_caps_get_structure(pin, 0), "pixel-aspect-ratio");
+      gst_caps_set_simple(pin, "format", G_TYPE_STRING, "YUY2", NULL);
+      g_object_set(be.copyPin, "caps", pin, NULL);
+      gst_caps_unref(pin);
+      GstCaps *label = gst_caps_from_string("video/x-raw,format=RGB16");
+      g_object_set(be.copySet, "caps", label, "join", TRUE, "replace", FALSE, NULL);
+      gst_caps_unref(label);
+      gst_caps_set_simple(caps, "format", G_TYPE_STRING, "RGB16", NULL);
+      __LOG(LOG_NOTICE, "[GST][%s:%d] csi%d g2d_copy ON: camera YUY2 labelled RGB16, the G2D batch copies without colour conversion",
+            _FILE_, __LINE__, csiNum);
+    }
     // #158: 직접 압축 묶음은 변환 앞(teeRaw)에서 캡처로 나눈다. 녹화·스트리밍은 그대로 변환 뒤(teeCrop)다.
-    if (direct_yuv)
+    // #168: 복사 묶음의 고정·표기 요소는 teeRaw 뒤에 둔다(직접 압축 캡처는 카메라 YUY2 캡스를 그대로 받는다).
+    if (direct_yuv && g2d_copy)
+      ret = gst_element_link_many(be.src, be.watchdog, be.teeRaw, be.copyPin, be.copySet,
+                                  be.convert, be.capsfilter, be.teeCrop, NULL);
+    else if (direct_yuv)
       ret = gst_element_link_many(be.src, be.watchdog, be.teeRaw, be.convert,
                                   be.capsfilter, be.teeCrop, NULL);
+    else if (g2d_copy)
+      ret = gst_element_link_many(be.src, be.watchdog, be.copyPin, be.copySet,
+                                  be.convert, be.capsfilter, be.teeCrop, NULL);
     else
       ret = gst_element_link_many(be.src, be.watchdog, be.convert,
                                   be.capsfilter, be.teeCrop, NULL);

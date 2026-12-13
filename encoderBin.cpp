@@ -1125,6 +1125,8 @@ gboolean EncoderBin::init(guint8 ch)
     // #157: 두 채널 묶음에서 채널을 떼어 내는 일을 videocrop(CPU 복사) 대신 G2D 가 한다.
     // 설정 VHL_CAM.g2d_crop(기본 켬)이 꺼져 있거나 글자 덧씌우기·인코더 분리 구성이면 지금 방식 그대로다.
     const gboolean g2d_crop = g2d_crop_encoder_enabled(ch/2);
+    // #168: 묶음 단계가 카메라 YUY2 를 RGB16 표기로 복사만 했다. 잘라낸 채널도 그 표기 그대로 받아 인코더 앞에서 YUY2 로 되돌린다.
+    const gboolean g2d_copy = g2d_crop && g2d_copy_enabled(ch/2, NULL);
     encData.ch = ch;
     //sinkPad = NULL;
     __LOG(LOG_INFO, "[GST][%s:%d] %s ch : %d, crop %s", _FILE_, __LINE__, __FUNCTION__, ch, crop_en? "enable":"disable");
@@ -1172,6 +1174,21 @@ gboolean EncoderBin::init(guint8 ch)
             ret = gst_element_link_many(re.queue, re.overlay, re.convert, re.rate, re.capsfilter, re.enc, re.tee, NULL);
         else
             ret = gst_element_link_many(re.queue, re.overlay, re.convert, re.capsfilter, re.enc, re.tee, NULL);
+    }
+    else if(g2d_crop && g2d_copy) {
+        // #168: G2D 는 RGB16 표기로 복사·잘라내기만 했으므로 인코더 앞에서 카메라 형식(YUY2)으로 표기를 되돌린다.
+        GstElement *copyBack = gst_element_factory_make("capssetter", "copyBack");
+        if (!copyBack || !gst_bin_add(GST_BIN(re.bin), copyBack)) {
+            __LOG(LOG_CRIT, "[GST][%s:%d] ch%d g2d copy capssetter create/add err", _FILE_, __LINE__, ch);
+            return FALSE;
+        }
+        GstCaps *back = gst_caps_from_string("video/x-raw,format=YUY2");
+        g_object_set(copyBack, "caps", back, "join", TRUE, "replace", FALSE, NULL);
+        gst_caps_unref(back);
+        if (cmdArg.videorate_en)
+            ret = gst_element_link_many(re.queue, re.convert, re.rate, re.capsfilter, copyBack, re.enc, re.tee, NULL);
+        else
+            ret = gst_element_link_many(re.queue, re.convert, re.capsfilter, copyBack, re.enc, re.tee, NULL);
     }
     else if(g2d_crop) {
         // videocrop 없이: 잘라낼 영역은 g2d_crop_install() 의 프로브가 붙이고 G2D 가 잘라낸다.
@@ -1241,6 +1258,9 @@ gboolean EncoderBin::init(guint8 ch)
     if (g2d_crop)
         gst_caps_set_simple(caps, "width", G_TYPE_INT, (gint)cmdArg.width, "height", G_TYPE_INT, (gint)cmdArg.height,
                             "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, NULL);
+    // #168: 복사 묶음이면 잘라낸 채널도 RGB16 표기 그대로 둔다(G2D 가 색 변환을 하지 않게).
+    if (g2d_copy)
+        gst_caps_set_simple(caps, "format", G_TYPE_STRING, "RGB16", NULL);
 
     g_object_set(re.capsfilter, "caps", caps, NULL);
     gst_caps_unref(caps);

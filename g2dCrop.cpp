@@ -273,3 +273,26 @@ gboolean capture_direct_yuv_enabled(guint pair, const gchar **reason)
     if (reason) *reason = why;
     return why == NULL;
 }
+
+gboolean g2d_copy_enabled(guint pair, const gchar **reason)
+{
+    const gchar *why = NULL;
+
+    if (reason) *reason = NULL;
+    if (!cmdArg.g2d_copy) return FALSE;   /* 키가 꺼져 있다: 알릴 것이 없다 */
+
+    if (!g2d_crop_encoder_enabled(pair))
+        why = "the encoder crop is not done by G2D (g2d_crop off, overlay or dual_enc)";
+    /* 캡처가 변환 앞(teeRaw)에서 갈라지면 이 표기와 상관없다. 변환 뒤(teeCrop)에서 받으면 캡처 G2D 가
+     * YUY2 를 RGBx 로 바꿔야 하므로, 그 G2D 출력이 RGBx 로 고정된 연결(jpeg·turbo + capture.g2d_crop)만 받는다.
+     * 인코더 문자열 비교는 CaptureBin::init 이 raw·png 를 고르는 것과 같다(그 밖의 값은 jpeg 로 간다). */
+    else if (cmdArg.stream_en[STREAM_CAP] && !capture_direct_yuv_enabled(pair, NULL)) {
+        if (!cmdArg.cap.g2d_crop)
+            why = "capture.g2d_crop is off (the capture videocrop link is not pinned to RGBx or not tested with the copy)";
+        else if (g_strcmp0(cmdArg.cap.encoder, "raw") == 0 || g_strcmp0(cmdArg.cap.encoder, "png") == 0)
+            why = "the capture encoder is raw or png";
+    }
+
+    if (reason) *reason = why;
+    return why == NULL;
+}

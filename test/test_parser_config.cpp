@@ -973,6 +973,77 @@ static void test_encoder_g2d_crop_defaults_on_and_is_read_from_runtime_json(void
     }
 }
 
+/* #168: G2D 묶음 단계의 복사(RGB16 표기). 키는 VHL_CAM 바로 아래에 있고 g2d_crop 과 따로 논다. */
+static void test_g2d_copy_defaults_on_and_is_read_from_runtime_json(void)
+{
+    static const gchar *const path[] = {"VHL_CAM", "g2d_copy", NULL};
+    static const gchar *const crop_path[] = {"VHL_CAM", "g2d_crop", NULL};
+    gchar appname[] = "gstApp";
+
+    CHECK(DEFAULT_G2D_COPY == 1);
+    {
+        ParserClass parser;
+        parser.init_arg(appname);
+        CHECK(parser.arg.g2d_copy == TRUE);
+    }
+    {   /* 키가 없는 예전 설정 파일 */
+        ParserClass parser;
+        gchar *json = runtime_json(NULL, "", "");
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.g2d_copy == TRUE);
+        g_free(json);
+    }
+    {
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_boolean(FALSE));
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.g2d_copy == FALSE);
+        CHECK(parser.arg.g2d_crop == TRUE);   /* 잘라내기 키는 그대로다 */
+        g_free(json);
+    }
+    {
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_boolean(TRUE));
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.g2d_copy == TRUE);
+        g_free(json);
+    }
+    {
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_int(0));
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.g2d_copy == FALSE);
+        g_free(json);
+    }
+    {   /* 잘라내기 키를 꺼도 이 키는 켜진 채다(적용 여부는 g2d_copy_enabled() 가 정한다) */
+        ParserClass parser;
+        gchar *json = runtime_json_with(crop_path, json_object_new_boolean(FALSE));
+        CHECK(parse_marked(&parser, json, NULL) == 0);
+        CHECK(parser.arg.g2d_copy == TRUE);
+        g_free(json);
+    }
+    {   /* 타입이 틀리면 기본값(켬)을 그대로 둔다 */
+        ParserClass parser;
+        gchar *json = runtime_json_with(path, json_object_new_string("false"));
+        (void)parse_marked(&parser, json, NULL);
+        CHECK(parser.arg.g2d_copy == TRUE);
+        g_free(json);
+    }
+    {   /* 명령줄 정수는 check_arg() 가 0/1 로 정리한다 */
+        ParserClass parser;
+        parser.init_arg(appname);
+        parser.arg.stream_en[STREAM_REC] = FALSE;
+        parser.arg.stream_en[STREAM_RTSP] = FALSE;
+        parser.arg.stream_en[STREAM_CAP] = FALSE;
+        parser.arg.g2d_copy = 5;
+        (void)parser.check_arg();
+        CHECK(parser.arg.g2d_copy == TRUE);
+        parser.arg.g2d_copy = 0;
+        (void)parser.check_arg();
+        CHECK(parser.arg.g2d_copy == FALSE);
+    }
+}
+
 /* 보존 검사 — 수정 전후 모두 통과해야 한다. gboolean 은 gint 라 정수 0/1 은
  * 옛 코드에서도 크기가 맞아 정상 동작했다. 엄격화가 이걸 깨뜨리면 회귀다. */
 static void test_integer_zero_one_still_accepted_for_bool(void)
@@ -1022,6 +1093,7 @@ int main(void)
     test_capture_g2d_crop_defaults_on_and_is_read_from_runtime_json();
     test_capture_direct_yuv_defaults_off_and_is_read_from_runtime_json();
     test_encoder_g2d_crop_defaults_on_and_is_read_from_runtime_json();
+    test_g2d_copy_defaults_on_and_is_read_from_runtime_json();
 
     printf("\nparser config test: %d checks, %d failures -> %s\n",
            g_checks, g_failures, g_failures ? "FAILED" : "PASSED");

@@ -423,6 +423,38 @@ With recording on (the encoder-bin key of section 7 on), five 4.5-second request
 - `test/run-capture-g2d-crop-source-check.sh`: the decision, `RGB16` and `teeRaw` only under it, the start-up notice lines, no libjpeg
 - `test/run-capture-src-caps-source-check.sh`: no fixed appsrc caps for the direct path, the `RGB16` relabel, the compressor's checks before `tjCompressFromYUVPlanes()`
 
+## 9. G2D Copy Without Colour Conversion (`--g2dcopy` / JSON `g2d_copy`)
+
+### Problem
+In the dual-wide config every frame of a pair (two channels side by side, YUY2) goes through the pair's G2D element in the video bin, which converts it to `RGBx`. The encoder bins then crop one channel each with G2D (section 7), and the encoder converts `RGBx` back to YUV. With four channels at 1080p above 30 fps this batch conversion is where frames were lost: the prototype measurements are recorded in issue #168.
+
+### Solution
+`VHL_CAM.g2d_copy` (JSON boolean) or `--g2dcopy` turns the copy on.
+
+- **The default is `true`.** The pair's camera frame is announced to G2D as 16-bit RGB (`RGB16`, also two bytes per pixel), so the batch G2D copies it without converting colour. In front of it a capsfilter (`copyPin`) pins the camera output (YUY2, size, frame rate) and a capssetter (`copySet`) relabels the format; the capssetter does not pass constraints upstream, so without the pin the source does not negotiate. The pair's bundle caps become `RGB16`.
+- The encoder bins keep the `RGB16` label through their G2D crop, and a capssetter in front of the encoder (`copyBack`) relabels the cropped channel as YUY2, so the encoder receives the camera's YUV directly.
+- Capture that takes the converted frame (the `teeCrop` branch) gets `RGB16` frames that are really YUY2. The capture bin relabels its appsrc caps as YUY2, taken from the real stream caps with `colorimetry` kept, and its G2D crop converts this channel's half to `RGBx` as the batch step did before. The capsfilter after the capture G2D still pins `RGBx`.
+- Direct YUV capture (section 8) takes its frames from `teeRaw`, in front of `copyPin`, so it still receives the camera caps unchanged.
+- Set `false` to get the `RGBx` batch conversion back.
+- It applies to a pair only when the encoder bins of the pair crop with G2D (section 7: `g2d_crop` on, both channels on, no text overlay, no `dual_enc`), and, if capture is on and does not use direct YUV, when capture crops with G2D (`capture.g2d_crop` on) and its encoder is JPEG or turbo. Raw and PNG capture and the capture `videocrop` links either do not pin the capture converter's output to `RGBx` (raw, PNG, JPEG) or were not tested with the copy (turbo), so those pairs keep the conversion. `g2d_copy_enabled()` in `g2dCrop.cpp` holds that decision in one place; the video bin, the encoder bin and the capture bin all ask it.
+- When the key is `true` but a pair with both channels on does not qualify, the pair behaves as with the key `false` and the video bin logs one notice line at start naming the reason. A pair with one channel has nothing to crop and logs nothing. A qualifying pair logs one notice line saying the copy is on, and each capture channel of it logs one line too.
+- If the stream reaching the capture bin is not labelled `RGB16`, one error line says the saved pictures will be wrong.
+- The first-frame check of section 6 compares only when input and output have the same format. The encoder bins' G2D crop (`RGB16` to `RGB16`) is still compared, which checks the copy. The capture G2D of a copy pair converts YUY2 to `RGBx`, so its check is skipped with one notice line.
+- `set fps main <fps>` keeps the bundle caps' format and updates the frame rate in `copyPin` together with the bundle caps while the source bin is in READY. `set fps rec` copies the encoder caps and replaces only the frame rate, so the `RGB16` label stays.
+- Recording and streaming no longer go through the G2D YUV-to-RGB step and the encoder's RGB-to-YUV step. Section 8 notes that G2D reads the camera signal as narrow range, so recorded colour can differ from the `RGBx` path; compare before relying on it.
+- A missing key means the default; older config files do not have it.
+
+### Changes
+- `parser.h`: `DEFAULT_G2D_COPY`
+- `parser.cpp`, `util.h`: JSON key, `--g2dcopy`, normalisation in `check_arg()`, the start-up log line
+- `g2dCrop.h`, `g2dCrop.cpp`: `g2d_copy_enabled()`
+- `videoBin.h`, `videoBin.cpp`: `copyPin` and `copySet` in front of the converter, the `RGB16` bundle caps, the notice lines, the format and pin frame rate in `setFps()`
+- `encoderBin.cpp`: the `RGB16` encoder caps and `copyBack` in front of the encoder
+- `captureBin.h`, `captureBin.cpp`: the decision, the YUY2 appsrc caps from the real stream caps, the instant-capture paths
+- `test/test_parser_config.cpp`: default, missing key, JSON true/false/0, wrong type, independence from `g2d_crop`, command-line normalisation
+- `test/run-g2d-copy-source-check.sh`: the key, the decision, the elements and links, `setFps()`, the encoder relabel, the capture caps
+- `test/run-capture-g2d-crop-source-check.sh`, `test/run-capture-src-caps-source-check.sh`, `test/run-encoder-g2d-crop-source-check.sh`: the links, caps branches and `RGB16` uses that now include the copy
+
 ## Testing Checklist
 
 ### 1. Valve Element Test
