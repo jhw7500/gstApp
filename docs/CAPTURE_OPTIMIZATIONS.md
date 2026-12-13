@@ -441,7 +441,7 @@ In the dual-wide config every frame of a pair (two channels side by side, YUY2) 
 - If the stream reaching the capture bin is not labelled `RGB16`, one error line says the saved pictures will be wrong.
 - The first-frame check of section 6 compares only when input and output have the same format. The encoder bins' G2D crop (`RGB16` to `RGB16`) is still compared, which checks the copy. The capture G2D of a copy pair converts YUY2 to `RGBx`, so its check is skipped with one notice line.
 - `set fps main <fps>` keeps the bundle caps' format and updates the frame rate in `copyPin` together with the bundle caps while the source bin is in READY. `set fps rec` copies the encoder caps and replaces only the frame rate, so the `RGB16` label stays.
-- Recording and streaming no longer go through the G2D YUV-to-RGB step and the encoder's RGB-to-YUV step. Section 8 notes that G2D reads the camera signal as narrow range, so recorded colour can differ from the `RGBx` path; compare before relying on it.
+- Recording and streaming no longer go through the G2D YUV-to-RGB step and the encoder's RGB-to-YUV step. The camera values are narrow range (16-235); the `RGBx` path expanded them to full range and the encoder tagged the stream full range. In front of the encoder the copy path relabels the frames as `YUY2` with `colorimetry=bt601` (narrow range), so the encoder tags the stream narrow range. Without that field the full-range colorimetry carried by the `RGB16` label reached the encoder, the stream was tagged full range while holding narrow-range values, and recordings looked washed out (lifted blacks, lower saturation).
 - A missing key means the default; older config files do not have it.
 
 ### Changes

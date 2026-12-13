@@ -176,12 +176,13 @@ if init.find(copy_branch) < 0 or init.find(crop_branch) < 0 or init.find(copy_br
     fail('the g2d_copy encoder link must be tested before the plain g2d_crop link')
 branch = init[init.find(copy_branch):init.find(crop_branch)]
 in_order(branch, ('GstElement*copyBack=gst_element_factory_make("capssetter","copyBack");',
-                  'GstCaps*back=gst_caps_from_string("video/x-raw,format=YUY2");',
+                  'GstCaps*back=gst_caps_from_string("video/x-raw,format=YUY2,colorimetry=bt601");',
                   'g_object_set(copyBack,"caps",back,"join",TRUE,"replace",FALSE,NULL);',
                   'if(cmdArg.videorate_en)ret=gst_element_link_many(re.queue,re.convert,re.rate,re.capsfilter,'
                   'copyBack,re.enc,re.tee,NULL);',
                   'elseret=gst_element_link_many(re.queue,re.convert,re.capsfilter,copyBack,re.enc,re.tee,NULL);'),
-         'the g2d_copy encoder link must relabel YUY2 (merge) between the capsfilter and the encoder, with and without videorate')
+         'the g2d_copy encoder link must relabel YUY2 with narrow-range bt601 colorimetry (merge) between the capsfilter '
+         'and the encoder, with and without videorate; without bt601 the encoder tags the stream full range')
 need(init, 'if(g2d_copy)gst_caps_set_simple(caps,"format",G_TYPE_STRING,"RGB16",NULL);',
      'the encoder capsfilter must keep the RGB16 label so G2D does not convert colours')
 

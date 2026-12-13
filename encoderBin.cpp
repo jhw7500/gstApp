@@ -1177,12 +1177,14 @@ gboolean EncoderBin::init(guint8 ch)
     }
     else if(g2d_crop && g2d_copy) {
         // #168: G2D 는 RGB16 표기로 복사·잘라내기만 했으므로 인코더 앞에서 카메라 형식(YUY2)으로 표기를 되돌린다.
+        // 카메라 값은 제한 범위(16~235)다. RGB16 표기에 붙은 전체 범위 colorimetry 가 남으면 인코더가 스트림을
+        // 전체 범위로 표기해 화면이 물빠져 보이므로(보드 녹화 대조), 제한 범위 bt601 을 함께 적는다.
         GstElement *copyBack = gst_element_factory_make("capssetter", "copyBack");
         if (!copyBack || !gst_bin_add(GST_BIN(re.bin), copyBack)) {
             __LOG(LOG_CRIT, "[GST][%s:%d] ch%d g2d copy capssetter create/add err", _FILE_, __LINE__, ch);
             return FALSE;
         }
-        GstCaps *back = gst_caps_from_string("video/x-raw,format=YUY2");
+        GstCaps *back = gst_caps_from_string("video/x-raw,format=YUY2,colorimetry=bt601");
         g_object_set(copyBack, "caps", back, "join", TRUE, "replace", FALSE, NULL);
         gst_caps_unref(back);
         if (cmdArg.videorate_en)
