@@ -444,6 +444,22 @@ In the dual-wide config every frame of a pair (two channels side by side, YUY2) 
 - Recording and streaming no longer go through the G2D YUV-to-RGB step and the encoder's RGB-to-YUV step. The camera values are narrow range (16-235); the `RGBx` path expanded them to full range and the encoder tagged the stream full range. In front of the encoder the copy path relabels the frames as `YUY2` with `colorimetry=bt601` (narrow range), so the encoder tags the stream narrow range. Without that field the full-range colorimetry carried by the `RGB16` label reached the encoder, the stream was tagged full range while holding narrow-range values, and recordings looked washed out (lifted blacks, lower saturation).
 - A missing key means the default; older config files do not have it.
 
+### Measured (2026-12-13, one board)
+Service mode, four channels 1920x1080 in two dual-wide pairs, H.265 2048 kbps, auto exposure, CPU clock fixed at 1.6 GHz. CPU is the share of all four cores, two 60 s windows averaged. Received fps and skips come from the frame trace (240 s), fill is the share of frames the recording stage repeated. The application was restarted for every row.
+
+| Setting | Received fps | Skipped | Recording fill | G2D jobs/s | Board CPU | gstApp CPU |
+|---|---|---|---|---|---|---|
+| 30 fps, build without this change (two runs) | 29.96-29.98 | 0.03-0.08% | 0.11-0.12% | 180 | 22.0%, 21.5% | 7.4% |
+| 30 fps, key `false` (`--g2dcopy 0`) | 29.95 | 0.08-0.10% | 0.17% | 180 | 21.5% | 7.4% |
+| 30 fps, key `true` (two runs) | 29.98-29.99 | 0 | 0.06% | 180 | 16.4%, 16.8% | 5.8% |
+| 50 fps, key `true` | 49.89-49.92 | 0.14-0.21% | 0.20% | 300 | 28.3% | 12.6% |
+
+- The copy runs on G2D: 180 jobs per second at 30 fps (two batch copies and four crops per frame time) as on the `RGBx` path, 300 at 50 fps. The batch element does not fall into passthrough.
+- Board CPU fell by more than the application's share: the monitoring scripts and other services used less as well. The cause was not measured.
+- The encoder bins logged `g2d crop check ok` on all four channels and the video bin `g2d_copy ON` for both pairs. With the key `false` neither copy line appeared.
+- Recording colour, decoded to RGB as tagged: with the copy the stream is tagged narrow range, on the `RGBx` path full range. On three channels the mean and the 10th and 90th percentiles of R, G and B matched the `RGBx` recording of the same scene within 3 levels; on the fourth a person walked into view between the two runs. Before `colorimetry=bt601` was added the copy recording was tagged full range and looked washed out (10th percentile of red 22 against 6 on one channel).
+- Capture mode (recording plus turbo capture 4:2:0, direct YUV off): JPEGs from the copy and from the `RGBx` path had the same Y 10th/90th percentile and mean saturation within 2 on three channels; the fourth differed by up to 6 while the scene changed.
+
 ### Changes
 - `parser.h`: `DEFAULT_G2D_COPY`
 - `parser.cpp`, `util.h`: JSON key, `--g2dcopy`, normalisation in `check_arg()`, the start-up log line
