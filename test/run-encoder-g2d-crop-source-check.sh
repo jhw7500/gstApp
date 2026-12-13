@@ -100,8 +100,11 @@ if overlay_branch not in init or init.find(overlay_branch) > init.find(new_branc
     fail('the overlay link must keep videocrop and be tested first')
 
 # 출력 크기와 화소 비율 고정, 잘라낼 절반.
+# #168: 사이에는 G2D 복사 묶음의 RGB16 표기 고정 한 줄만 올 수 있다.
 if ('if(g2d_crop)gst_caps_set_simple(caps,"width",G_TYPE_INT,(gint)cmdArg.width,"height",G_TYPE_INT,(gint)cmdArg.height,'
-        '"pixel-aspect-ratio",GST_TYPE_FRACTION,1,1,NULL);g_object_set(re.capsfilter,"caps",caps,NULL);') not in init:
+        '"pixel-aspect-ratio",GST_TYPE_FRACTION,1,1,NULL);'
+        'if(g2d_copy)gst_caps_set_simple(caps,"format",G_TYPE_STRING,"RGB16",NULL);'
+        'g_object_set(re.capsfilter,"caps",caps,NULL);') not in init:
     fail('the encoder capsfilter must pin one channel size and pixel-aspect-ratio 1/1 when g2d_crop is on')
 if ('if(g2d_crop&&!g2d_crop_install(re.convert,(ch%2==0)?(guint)cmdArg.width:0,'
         '(guint)cmdArg.width,(guint)cmdArg.height,"GST",ch)){') not in init:

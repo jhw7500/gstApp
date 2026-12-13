@@ -85,11 +85,16 @@ if re.search(r'gst_caps_new|"caps"|gst_app_src_set_caps', else_block):
 checks += 1
 
 # 1b) #158: 직접 압축 구성은 crop 이어도 RGBx 캡스를 정하지 않는다. crop 분기보다 먼저 걸러야 한다.
-m_direct = re.search(r'if\s*\(\s*direct_yuv\s*\)\s*\{(?P<body>[^{}]*)\}\s*else\s+if\s*\(\s*crop_en\s*\)\s*\{\s*srccaps\s*=', init)
+# #168: G2D 복사 묶음도 RGBx 고정 캡스를 정하지 않는다(화소가 2바이트 YUY2). 직접 압축 다음, crop 분기 앞이다.
+m_direct = re.search(r'if\s*\(\s*direct_yuv\s*\)\s*\{(?P<body>[^{}]*)\}\s*'
+                     r'else\s+if\s*\(\s*captureData\.g2d_copy\s*\)\s*\{(?P<copy>[^{}]*)\}\s*'
+                     r'else\s+if\s*\(\s*crop_en\s*\)\s*\{\s*srccaps\s*=', init)
 if not m_direct:
-    fail('missing source contract: if (direct_yuv) { ... } else if(crop_en) { srccaps = ... } in CaptureBin::init')
+    fail('missing source contract: if (direct_yuv) { ... } else if (captureData.g2d_copy) { ... } else if(crop_en) { srccaps = ... } in CaptureBin::init')
 if re.search(r'gst_caps_new|"caps"|gst_app_src_set_caps', m_direct.group('body')):
     fail('direct_yuv branch must not set fixed appsrc caps in init — 실제 스트림 캡스를 RGB16 으로 바꿔 따라야 한다')
+if re.search(r'gst_caps_new|"caps"|gst_app_src_set_caps', m_direct.group('copy')):
+    fail('g2d_copy branch must not set fixed appsrc caps in init — 실제 스트림 캡스를 YUY2 로 되돌려 따라야 한다')
 checks += 1
 
 # 2) 실제 스트림 캡스로 맞추는 함수가 있고, crop 구성은 건드리지 않으며 한 번만 한다.
@@ -108,10 +113,12 @@ checks += 1
 
 # 2b) #158: crop 구성은 직접 압축일 때만 실제 스트림 캡스를 따르고, 그때만 RGB16 으로 바꿔 알리며
 #     YUV 의 색 정보(colorimetry)를 뺀다. 바꾼 다음에 appsrc 에 넣어야 한다.
-if not re.search(r'\(\s*cd->crop_en\s*&&\s*!cd->direct_yuv\s*\)', sync):
-    fail('capture_sync_src_caps must still skip crop configurations unless direct_yuv is on')
-relabel = re.search(r'if\s*\(\s*cd->direct_yuv\s*\)\s*\{(?P<body>.*?)\}\s*gst_app_src_set_caps', sync, flags=re.DOTALL)
-if (not relabel or sync.count('"RGB16"') != 1
+if not re.search(r'\(\s*cd->crop_en\s*&&\s*!cd->direct_yuv\s*&&\s*!cd->g2d_copy\s*\)', sync):
+    fail('capture_sync_src_caps must still skip crop configurations unless direct_yuv or g2d_copy is on')
+# #168: 직접 압축 분기 뒤에 G2D 복사 분기(YUY2 로 되돌림)가 온다. RGB16 으로 바꾸는 것은 여전히 직접 압축뿐이다.
+relabel = re.search(r'if\s*\(\s*cd->direct_yuv\s*\)\s*\{(?P<body>[^{}]*)\}\s*'
+                    r'else\s+if\s*\(\s*cd->g2d_copy\s*\)\s*\{(?P<copy>[^{}]*)\}\s*gst_app_src_set_caps', sync)
+if (not relabel or len(re.findall(r'"format"\s*,\s*G_TYPE_STRING\s*,\s*"RGB16"', sync)) != 1
         or not re.search(r'"format"\s*,\s*G_TYPE_STRING\s*,\s*"RGB16"', relabel.group('body'))
         or not re.search(r'gst_structure_remove_field\s*\([^;]*"colorimetry"\s*\)', relabel.group('body'))):
     fail('only direct_yuv may relabel the stream caps as RGB16 and drop colorimetry, before gst_app_src_set_caps')
@@ -133,7 +140,8 @@ checks += 1
 
 # 4) 즉시 캡처 경로: 캡스가 정해지기 전에는 보관 프레임을 넣지 않는다.
 inject = body_of(src, 'static gboolean inject_last_src_buffer(CaptureData *cd)')
-guard = re.search(r'if\s*\(\s*!cd->crop_en\s*&&\s*!g_atomic_int_get\s*\(\s*&cd->src_caps_set\s*\)\s*\)', inject)
+# #168: G2D 복사 묶음도 고정 캡스가 없어 같은 검사를 받는다.
+guard = re.search(r'if\s*\(\s*\(\s*!cd->crop_en\s*\|\|\s*cd->g2d_copy\s*\)\s*&&\s*!g_atomic_int_get\s*\(\s*&cd->src_caps_set\s*\)\s*\)', inject)
 push = inject.find('gst_app_src_push_buffer(')
 if not guard or push < 0 or guard.start() > push:
     fail('inject_last_src_buffer must refuse to push before the non-crop caps are set')

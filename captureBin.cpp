@@ -703,7 +703,7 @@ static void eos_callback(GstAppSink *appsink, gpointer user_data)
 // 복사만 하게 한다. 색 정보(colorimetry)는 YUV 의 것이라 RGB 캡스와 맞지 않아 뺀다.
 static void capture_sync_src_caps(CaptureData *cd, GstCaps *real)
 {
-    if (!cd || (cd->crop_en && !cd->direct_yuv) || !cd->appsrc || !real) return;
+    if (!cd || (cd->crop_en && !cd->direct_yuv && !cd->g2d_copy) || !cd->appsrc || !real) return;
     if (g_atomic_int_get(&cd->src_caps_set)) return;
 
     GstCaps *caps = gst_caps_copy(real);
@@ -715,6 +715,14 @@ static void capture_sync_src_caps(CaptureData *cd, GstCaps *real)
                   CAP_LOG_KEY, _FILE_, __LINE__, cd->ch, real_format ? real_format : "(none)");
         gst_caps_set_simple(caps, "format", G_TYPE_STRING, "RGB16", NULL);
         gst_structure_remove_field(gst_caps_get_structure(caps, 0), "colorimetry");
+    } else if (cd->g2d_copy) {
+        // #168: 영상 묶음의 G2D 가 카메라 YUY2 를 RGB16 표기로 복사만 했다. 표기를 YUY2 로 되돌리면 캡처 G2D 가
+        // 지금까지 묶음 단계가 하던 YUY2 -> RGBx 변환을 이 채널 절반에만 한다. 나머지 필드(크기·색 정보)는 스트림 것을 그대로 쓴다.
+        const gchar *real_format = gst_structure_get_string(gst_caps_get_structure(caps, 0), "format");
+        if (g_strcmp0(real_format, "RGB16") != 0)
+            __LOG(LOG_ERR, "[%s][%s:%d] ch%d g2d copy: the stream is %s, not YUY2 labelled RGB16 - saved pictures will be wrong",
+                  CAP_LOG_KEY, _FILE_, __LINE__, cd->ch, real_format ? real_format : "(none)");
+        gst_caps_set_simple(caps, "format", G_TYPE_STRING, "YUY2", NULL);
     }
     gst_app_src_set_caps(GST_APP_SRC(cd->appsrc), caps);
     gchar *desc = gst_caps_to_string(caps);
@@ -1082,6 +1090,7 @@ CaptureBin::CaptureBin()
     captureData.crop_en = FALSE;
     captureData.src_caps_set = 0;
     captureData.direct_yuv = FALSE;
+    captureData.g2d_copy = FALSE;
     captureData.yuv_planes = NULL;
     captureData.yuv_planes_size = 0;
     captureData.enc_type = CAP_ENC_TURBO;
@@ -1221,7 +1230,8 @@ static GstPadProbeReturn capture_latest_probe(GstPad *pad, GstPadProbeInfo *info
     GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER(info);
     // #152: 보관한 프레임을 inject_last_src_buffer() 가 appsrc 에 바로 넣으므로, 그 전에
     // 비-crop 구성의 appsrc 캡스를 이 pad 의 실제 캡스로 맞춘다(맞춘 뒤에는 비용이 없다).
-    if (buf && cd && !cd->crop_en && !g_atomic_int_get(&cd->src_caps_set)) {
+    // #168: G2D 복사 묶음도 고정 캡스가 없으므로 같은 때에 맞춘다.
+    if (buf && cd && (!cd->crop_en || cd->g2d_copy) && !g_atomic_int_get(&cd->src_caps_set)) {
         GstCaps *cur = gst_pad_get_current_caps(pad);
         if (cur) {
             capture_sync_src_caps(cd, cur);
@@ -1281,7 +1291,8 @@ static gboolean inject_last_src_buffer(CaptureData *cd)
     }
     // #152: 비-crop 구성에서 appsrc 캡스가 아직 정해지지 않았으면 넣지 않는다.
     // 호출자는 valve 경로로 넘어가고, 그 경로의 첫 샘플이 캡스를 맞춘다.
-    if (!cd->crop_en && !g_atomic_int_get(&cd->src_caps_set)) {
+    // #168: G2D 복사 묶음도 고정 캡스가 없으므로 같다.
+    if ((!cd->crop_en || cd->g2d_copy) && !g_atomic_int_get(&cd->src_caps_set)) {
         gst_buffer_unref(inject);
         return FALSE;
     }
@@ -1830,6 +1841,12 @@ gboolean CaptureBin::init(guint8 ch)
         __LOG(LOG_NOTICE, "[%s][%s:%d] ch%d capture.direct_yuv ignored: %s - compressing as with the key off",
               CAP_LOG_KEY, _FILE_, __LINE__, captureData.ch, direct_yuv_off);
     }
+    // #168: 영상 묶음이 G2D 복사 묶음이면 변환 뒤 분기(teeCrop)로 RGB16 표기의 YUY2 가 온다. 직접 압축은 변환 앞(teeRaw)에서
+    // 받으므로 상관없다. g2d_copy_enabled() 는 이 연결이 G2D 잘라내기 + RGBx 고정(jpeg·turbo)일 때만 TRUE 다.
+    captureData.g2d_copy = crop_en && !direct_yuv && g2d_copy_enabled(ch / 2, NULL);
+    if (captureData.g2d_copy)
+        __LOG(LOG_NOTICE, "[%s][%s:%d] ch%d capture g2d_copy: frames arrive as YUY2 labelled RGB16, the capture G2D converts them to RGBx",
+              CAP_LOG_KEY, _FILE_, __LINE__, captureData.ch);
 
     gst_bin_add_many(GST_BIN(be.bin), be.queue, be.valve, be.queue2, be.imx_convert, be.appsink, be.crop, be.overlay, \
                     be.capsfilter, be.queue_sink, be.appsrc, NULL);
@@ -1985,6 +2002,11 @@ gboolean CaptureBin::init(guint8 ch)
     {
         // #158: 변환 앞의 카메라 프레임을 받으므로 여기서 캡스를 정하지 않는다. 첫 버퍼를 넣기 전에
         // capture_sync_src_caps() 가 실제 스트림 캡스를 RGB16 으로 바꿔 정한다.
+    }
+    else if (captureData.g2d_copy)
+    {
+        // #168: 영상 묶음이 RGB16 표기의 YUY2 를 보낸다. 첫 버퍼를 넣기 전에 capture_sync_src_caps() 가
+        // 실제 스트림 캡스를 YUY2 로 되돌려 정한다(고정 RGBx 캡스는 화소 크기가 2배라 맞지 않는다).
     }
     else if(crop_en)
     {

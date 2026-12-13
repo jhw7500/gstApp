@@ -27,6 +27,8 @@ typedef struct _VideoElement
     GstElement *src;
     GstElement *teeCrop;
     GstElement *teeRaw;   // 변환 앞의 카메라 프레임을 캡처로 보내는 분기, 직접 압축 묶음에만 있다 (#158)
+    GstElement *copyPin;  // G2D 복사 묶음: 카메라 출력(YUY2·크기·fps)을 고정하는 capsfilter (#168)
+    GstElement *copySet;  // G2D 복사 묶음: 카메라 YUY2 를 RGB16 이라고 표기하는 capssetter (#168)
     GstElement *capsfilter;
     GstElement *convert;
     GstElement *rate;

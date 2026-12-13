@@ -73,6 +73,7 @@ typedef struct _CaptureData
     gint g2d_zc_busy;   // 복사 없이 넘긴 G2D 표본을 작업이 쥐고 있는가 (g_atomic_int, #156)
     gint g2d_behind_reported;   // 마지막으로 알린 상태: 0 = 압축이 따라감, 1 = 밀림 (g_atomic_int, #156)
     gboolean direct_yuv;    // turbo 가 카메라 YUY2 를 RGB 변환 없이 바로 압축한다 (init 에서 설정, #158)
+    gboolean g2d_copy;      // 영상 묶음이 카메라 YUY2 를 RGB16 표기로 보낸다: 캡처 G2D 가 RGBx 로 바꾼다 (init 에서 설정, #168)
     guint8 *yuv_planes;     // 직접 압축의 Y·U·V 평면 버퍼, 다시 쓴다 (작업 스레드만 쓴다, #158)
     gsize yuv_planes_size;
     // Async capture support

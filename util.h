@@ -210,6 +210,7 @@ typedef struct _CmdArg
     const gchar *muxer;
     gboolean dual_enc;
     gboolean g2d_crop;   // encoder-bin channel crop done by G2D instead of videocrop; default on (#157)
+    gboolean g2d_copy;   // G2D batch copies the camera YUY2 labelled RGB16 instead of converting to RGBx; default on (#168)
     gint rtsp_factory_latency_ms;
     gint rtsp_appsink_max_buffers;
     gint rtsp_factory_queue_max_buffers;

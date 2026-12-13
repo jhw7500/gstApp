@@ -229,8 +229,10 @@ if not turbo_case or ('if(g2d_crop)capture_g2d_crop_pin_caps(caps);'
                       'if(direct_yuv)gst_caps_set_simple(caps,"format",G_TYPE_STRING,"RGB16",NULL);'
                       'g_object_set(be.capsfilter,"caps",caps,NULL);') not in turbo_case.group(1):
     fail('TURBO capsfilter must switch to RGB16 only when direct_yuv is on, after the RGBx pin')
-if all_code.count('"RGB16"') != 2:
-    fail('RGB16 must appear only in the direct_yuv capsfilter and the direct_yuv appsrc caps')
+# #168: 세 번째는 G2D 복사 묶음의 스트림 형식 확인(capture_sync_src_caps 의 g2d_copy 분기)이다.
+if (all_code.count('"RGB16"') != 3
+        or 'if(g_strcmp0(real_format,"RGB16")!=0)' not in all_code):
+    fail('RGB16 must appear only in the direct_yuv capsfilter, the direct_yuv appsrc caps and the g2d_copy stream-format check')
 comp = squash(body_of(capture, 'unsigned char *compress_frame_to_jpeg('))
 if not comp.startswith('{if(info->direct_yuv)returncompress_yuy2_to_jpeg(sample,jpeg_size,info);'):
     fail('compress_frame_to_jpeg must hand only direct_yuv samples to the YUY2 compressor, before the RGBx path')
@@ -251,7 +253,10 @@ if ('constgbooleandirect_yuv=capture_direct_yuv_enabled(csiNum,NULL);'
     fail('teeRaw must be created only when capture_direct_yuv_enabled() is true for the pair')
 if squash(video).count('"teeRaw"') != 1:
     fail('teeRaw must have exactly one creation site')
-if ('if(direct_yuv)ret=gst_element_link_many(be.src,be.watchdog,be.teeRaw,be.convert,be.capsfilter,be.teeCrop,NULL);'
+# #168: G2D 복사 묶음의 고정·표기 요소(copyPin, copySet)는 teeRaw 뒤, 변환 앞에 들어간다.
+if ('if(direct_yuv&&g2d_copy)ret=gst_element_link_many(be.src,be.watchdog,be.teeRaw,be.copyPin,be.copySet,be.convert,be.capsfilter,be.teeCrop,NULL);'
+        'elseif(direct_yuv)ret=gst_element_link_many(be.src,be.watchdog,be.teeRaw,be.convert,be.capsfilter,be.teeCrop,NULL);'
+        'elseif(g2d_copy)ret=gst_element_link_many(be.src,be.watchdog,be.copyPin,be.copySet,be.convert,be.capsfilter,be.teeCrop,NULL);'
         'elseret=gst_element_link_many(be.src,be.watchdog,be.convert,be.capsfilter,be.teeCrop,NULL);') not in build:
     fail('the dual-wide main link must put teeRaw before the converter only for direct_yuv and keep the old link otherwise')
 cap_pad = squash(body_of(video, 'gboolean VideoBin::addBinCaptureSrcPad('))
