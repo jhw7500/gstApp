@@ -102,10 +102,19 @@ if not re.search(
     fail('crop ioctl failure must fail VideoBin::init')
 if init.count('V4L2_CID_EXT_TIME') != 1:
     fail('VideoBin::init must have exactly one exposure seed call')
+# gstApp #167: the seed is written for every exposure plan; above 30 fps the
+# driver caps it at 80% of the frame period (max9296 #124). Only the
+# manual-exposure warning branches on the plan.
+if 'SKIP_EXPOSURE_SEED' in init or 'skip seed' in init:
+    fail('VideoBin::init must not skip the exposure seed (gstApp #167)')
+if len(re.findall(r'if\s*\(\s*exposure_plan\b', init)) != 1:
+    fail('only the manual-exposure warning may branch on exposure_plan')
+if warning_branch and 'V4L2_CID_EXT_TIME' in warning_branch.group('body'):
+    fail('exposure seed must not be written only inside the warning branch')
 if not re.search(
-        r'if\s*\(\s*exposure_plan\s*!=\s*MAX9296_SKIP_EXPOSURE_SEED\s*\)'
-        r'\s*\{[^{}]*V4L2_CID_EXT_TIME', init, flags=re.DOTALL):
-    fail('exposure seed must be written for safe and warned-manual policies')
+        r'^[ ]{2}set_v4l2_subdev_control\(\s*csiNum\s*,\s*V4L2_CID_EXT_TIME\s*,',
+        init, flags=re.MULTILINE):
+    fail('exposure seed must be written unconditionally at function level')
 
 video_init_pos = main.find('videoBin[csiNum].init(')
 prepare_pos = main.find('max9296_prepare_all(')
