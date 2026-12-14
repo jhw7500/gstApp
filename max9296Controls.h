@@ -29,10 +29,12 @@ struct Max9296ControlWrite {
     int32_t value;
 };
 
+/* Every plan writes the exposure seed.  Above 30 fps the driver caps it at
+ * 80% of the frame period (max9296 #124), so there is no skip plan
+ * (gstApp #167). */
 enum Max9296ExposurePlan {
     MAX9296_WRITE_EXPOSURE_SEED,
     MAX9296_WARN_AND_WRITE_EXPOSURE_SEED,
-    MAX9296_SKIP_EXPOSURE_SEED,
 };
 
 struct Max9296CropControlBatch {

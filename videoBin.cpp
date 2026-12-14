@@ -780,19 +780,13 @@ gboolean VideoBin::init(guint8 csiNum) {
   }
 
 #if 1
-  // Exposure time is shared (global) across both channels
-  if (exposure_plan != MAX9296_SKIP_EXPOSURE_SEED) {
-    // Use ext_time from i2c config (shared between channels)
-    guint32 ext_time =
-        ch0_enabled ? cmdArg.cam[ch0].exp_time : cmdArg.cam[ch1].exp_time;
-    set_v4l2_subdev_control(csiNum, V4L2_CID_EXT_TIME, ext_time);
-  } else {
-    __LOG(LOG_NOTICE,
-          "[MAX9296_EXPOSURE] skip seed csi=%u channels=%u/%u "
-          "mode=%ux%u fps=%u policy=auto-ae-high-fps",
-          csiNum, ch0, ch1, cmdArg.width, cmdArg.height,
-          cmdArg.main_fps[csiNum]);
-  }
+  // Exposure time is shared (global) across both channels. It is written for
+  // every exposure plan: above 30 fps the driver caps it at 80% of the frame
+  // period (max9296 #124), so gstApp sends the configured value unchanged.
+  // Use ext_time from i2c config (shared between channels)
+  const guint32 ext_time =
+      ch0_enabled ? cmdArg.cam[ch0].exp_time : cmdArg.cam[ch1].exp_time;
+  set_v4l2_subdev_control(csiNum, V4L2_CID_EXT_TIME, ext_time);
 
   if (dual_mode) {
     __LOG(LOG_NOTICE,

@@ -180,17 +180,33 @@ static void test_selects_high_fps_exposure_policy(void)
     CHECK(max9296_exposure_plan(30, 3, 0) ==
           MAX9296_WRITE_EXPOSURE_SEED);
     CHECK(max9296_exposure_plan(31, 3, 3) ==
-          MAX9296_SKIP_EXPOSURE_SEED);
+          MAX9296_WRITE_EXPOSURE_SEED);
     CHECK(max9296_exposure_plan(60, 1, 1) ==
-          MAX9296_SKIP_EXPOSURE_SEED);
+          MAX9296_WRITE_EXPOSURE_SEED);
     CHECK(max9296_exposure_plan(120, 2, 2) ==
-          MAX9296_SKIP_EXPOSURE_SEED);
+          MAX9296_WRITE_EXPOSURE_SEED);
     CHECK(max9296_exposure_plan(31, 3, 1) ==
           MAX9296_WARN_AND_WRITE_EXPOSURE_SEED);
     CHECK(max9296_exposure_plan(60, 1, 0) ==
           MAX9296_WARN_AND_WRITE_EXPOSURE_SEED);
     CHECK(max9296_exposure_plan(120, 2, 0) ==
           MAX9296_WARN_AND_WRITE_EXPOSURE_SEED);
+
+    /* gstApp #167: every fps and slot combination writes the seed.  Only a
+     * manual slot above 30 fps adds the warning. */
+    for (uint32_t fps = 1; fps <= 120; ++fps) {
+        for (uint8_t enabled = 1; enabled <= 3; ++enabled) {
+            for (uint8_t autos = 0; autos <= 3; ++autos) {
+                const bool manual_slot =
+                    (enabled & static_cast<uint8_t>(~autos) & 0x03) != 0;
+                const Max9296ExposurePlan expected =
+                    (fps > 30 && manual_slot)
+                        ? MAX9296_WARN_AND_WRITE_EXPOSURE_SEED
+                        : MAX9296_WRITE_EXPOSURE_SEED;
+                CHECK(max9296_exposure_plan(fps, enabled, autos) == expected);
+            }
+        }
+    }
 }
 
 static void test_single_isp_controls_follow_active_local_slot(void)

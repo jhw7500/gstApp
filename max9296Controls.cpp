@@ -136,5 +136,8 @@ Max9296ExposurePlan max9296_exposure_plan(uint32_t fps,
     auto_ae_slots &= 0x03;
     if (enabled_slots & static_cast<uint8_t>(~auto_ae_slots))
         return MAX9296_WARN_AND_WRITE_EXPOSURE_SEED;
-    return MAX9296_SKIP_EXPOSURE_SEED;
+    /* All enabled slots use auto exposure.  AE mode 9 still takes its
+     * exposure time from the seed, so the configured value is written; the
+     * driver caps it at 80% of the frame period (max9296 #124). */
+    return MAX9296_WRITE_EXPOSURE_SEED;
 }
