@@ -353,7 +353,7 @@ While G2D crops, the ISI interrupt count rises far above the frame rate: none ex
 ## 8. Direct YUV Compression (`--capdirectyuv` / JSON `direct_yuv`)
 
 ### Problem
-The camera delivers YUV 4:2:2 (YUY2). The turbo path has G2D convert it to `RGBx`, and the JPEG compressor then converts that back to YUV. Both conversions cost CPU. G2D also reads the camera signal as narrow range (16-235) while the stream is full range, so saved pictures have more contrast than the source and the darkest and brightest areas are clipped.
+The camera delivers YUV 4:2:2 (YUY2). The turbo path has G2D convert it to `RGBx`, and the JPEG compressor then converts that back to YUV. Both conversions cost CPU. The camera values are narrow range (luma 16-235, as in section 9); G2D expands them to full range in that conversion, which is the range JPEG (JFIF) assumes.
 
 Letting the CPU read the camera buffer directly is not the way out: in a test build that read was slower than the whole current path. The channel still has to be copied out by G2D first.
 
@@ -373,7 +373,7 @@ Letting the CPU read the camera buffer directly is not the way out: in a test bu
   - Instant capture on: the instant snapshot keeps the latest source frame, which would be a camera buffer here, and pushes it into appsrc on its own path. That combination was not built, so it is excluded.
 - While a request is open, the capture branch holds camera buffers instead of converted ones until G2D has copied them (the sink probe of section 6 releases the original when G2D produces its output). The backlog rule of section 6 applies unchanged to the G2D output.
 - If the camera stream is not YUY2, one error line at start says the saved pictures will be wrong.
-- Saved pictures differ from those of the `RGBx` path: contrast and saturation follow the camera signal instead of the narrow-range reading. The difference is hard to see over a whole daytime picture and shows in dark areas.
+- The planes are expanded from narrow to full range while they are split, the way G2D expands them on the `RGBx` path, so saved pictures have the same brightness range and saturation as with the key `false` (#171, see "Range expansion" below). Before #171 the narrow-range values were stored as they were, and pictures had lifted blacks, dimmer whites and lower saturation.
 - A missing key means the default; older config files do not have it.
 - Like the other capture keys, the JSON value is read only when `capture.enable` is true.
 
@@ -409,9 +409,41 @@ With recording on (the encoder-bin key of section 7 on), five 4.5-second request
 - The recording input did not drop with the key on in any of the three cases. In the board-full case it was higher; why was not looked into.
 - In the backlog cases most frames took the copy path of section 6 (90 copied against 12 passed on in one board-full request). The pictures kept from those runs open, and match the same channel's picture from the 15 fps run as closely as with the key off.
 - In every run with the key on each channel logged its start-up line once, and the G2D helper's first-frame check passed for the `RGB16` copy (64 sample pixels match).
-- Pictures taken with the key on and off show the same view per channel: luma correlation 0.995-0.998 at 1080p and 0.983-0.998 at 720p, against at most 0.45 with any other channel, and the chroma planes are not swapped. The `RGBx` path's luma is about 1.12 to 1.16 times the direct path's, which is the narrow-range reading described under Problem.
+- Pictures taken with the key on and off show the same view per channel: luma correlation 0.995-0.998 at 1080p and 0.983-0.998 at 720p, against at most 0.45 with any other channel, and the chroma planes are not swapped. The `RGBx` path's luma was about 1.12 to 1.16 times the direct path's: until #171 the direct path stored the narrow-range values without expanding them.
 - Combinations where the key is ignored (one channel per pair, `capture.instant` 1 and 2, `capture.g2d_crop` `false`) saved their pictures as with the key `false` and logged the reason once per channel.
 - The compress call alone, measured with a test program on one 1080p frame: the `RGBx` call 33.6 ms at 4:2:0 and 42.1 ms at 4:2:2, this planar call 29.6 ms and 42.8 ms. Feeding the compressor in bands through the libjpeg API measured 27.2 ms and 34.1 ms with identical output bytes; it needs a new link dependency and is not part of this change.
+
+### Range expansion (#171)
+The camera values are narrow range and JPEG (JFIF) reads YCbCr as full range. Until #171 the direct path stored the camera values as they were, so its pictures had lifted blacks, dimmer whites and lower saturation than the `RGBx` path, where G2D expands the range in its conversion.
+
+- `capture_yuy2_row()` and `capture_yuy2_rows_420()` expand every value while they split the frame into planes, with the BT.601 narrow-to-full formulas the `RGBx` path applies: luma (Y-16)×255/219, chroma (C-128)×255/224+128. At 4:2:0 the chroma is averaged first and then expanded; the formula is linear, so the order does not change the result.
+- The factors are fixed point, 149/128 for luma and 146/128 for chroma, rounded and saturated (`capture_range_y()`, `capture_range_c()` and their NEON forms). The split loop handles 16 pixels at a time with NEON; a 256-entry table cannot be looked up there and would need a second pass byte by byte over about 3.1 million bytes per 1080p 4:2:0 frame. Every result is within 1 of the exact formula, and the NEON loop and the scalar tail give identical bytes.
+- `test/run-capture-yuv-range-test.sh` builds these functions from `captureBin.cpp` and checks all 256 input values against the exact formula, and the two split functions on rows that have a NEON part and a scalar tail. With the host compiler it covers the scalar code; with the Yocto SDK and `qemu-aarch64` it also runs the NEON code, and otherwise it prints that this part was skipped (`REQUIRE_NEON=1` turns the skip into a failure).
+
+#### Measured (2026-12-22, one board)
+Colour on identical frames: four 1920x1080 capture JPEGs of the `RGBx` path (one per channel) were converted back to narrow-range YUY2. On the board each frame was compressed by the direct path's split code and, after a real G2D conversion to `RGBx` (`imxvideoconvert_g2d`), by the `RGBx` compress call, both at 4:2:0, quality 85, fast DCT. Values are the luma 10th / 90th percentile and the mean saturation from `ffmpeg -vf signalstats`:
+
+| Frame | Direct, before #171 | Direct, after #171 | G2D `RGBx` |
+|---|---|---|---|
+| 1 | 30 / 224, 17.6 | 16 / 242, 20.1 | 17 / 242, 20.1 |
+| 2 | 23 / 213, 17.3 | 8 / 230, 19.8 | 9 / 230, 19.8 |
+| 3 | 25 / 220, 18.1 | 11 / 237, 20.7 | 11 / 237, 20.6 |
+| 4 | 50 / 180, 41.4 | 40 / 191, 47.2 | 40 / 191, 47.2 |
+
+The expanded direct path differs from G2D by at most 1 in each value, also at 4:2:2. In capture mode with live cameras (four channels at 1080p 30 fps, recording on, 4:2:0, one JPEG per channel and run), the direct path before #171 had a luma 10th percentile of 4-10 where the `RGBx` runs had 0-1, and 0.1-1.6 less saturation; after #171 both were within 1 of the `RGBx` runs. Those runs followed each other a few minutes apart, and the 90th percentile of two `RGBx` runs of the same channel differed by up to 9 in the dim lab, which is why the identical-frame comparison above is the one that shows the difference.
+
+Compression CPU per frame: a test program pinned to one core compressed the first frame 300 times per variant (three interleaved rounds of 100) with the service stopped, using the split functions from the source before and after #171. Median thread CPU time:
+
+| Variant | Before #171 | After #171 | `RGBx` compress call |
+|---|---|---|---|
+| Split only, 4:2:0 | 3.50 ms | 3.91 ms | - |
+| Split and compress, 4:2:0 | 31.37 ms | 31.90 ms | 34.85 ms (4:2:0) |
+| Split only, 4:2:2 | 1.90 ms | 2.78 ms | - |
+| Split and compress, 4:2:2 | 44.52 ms | 45.42 ms | 43.46 ms (4:2:2), 57.40 ms (4:4:4) |
+
+- The expansion adds 0.53 ms per frame at 4:2:0 and 0.90 ms at 4:2:2 (1.7% and 2.0%).
+- At 4:2:0 the direct path still takes 2.95 ms (8.5%) less than the `RGBx` compress call. With the default subsampling `444` the direct path stores 4:2:2 and takes 11.98 ms less than the `RGBx` 4:4:4 call; most of that comes from storing 4:2:2.
+- At an explicit `422` the planar call was already slower than the `RGBx` call before #171 (44.52 against 43.46 ms; the 2026-11-30 test program above measured 42.8 against 42.1 ms), and the expansion widens the gap to 1.96 ms. The application measurement of 2026-11-30 at `422` was lower with the key on; which other costs of the `RGBx` path account for that was not measured.
 
 ### Changes
 - `parser.h`: `DEFAULT_CAPTURE_DIRECT_YUV`
@@ -422,6 +454,8 @@ With recording on (the encoder-bin key of section 7 on), five 4.5-second request
 - `test/test_parser_config.cpp`: default, missing key, JSON true/false/1/0, wrong type, independence from `capture.g2d_crop`, command-line normalisation
 - `test/run-capture-g2d-crop-source-check.sh`: the decision, `RGB16` and `teeRaw` only under it, the start-up notice lines, no libjpeg
 - `test/run-capture-src-caps-source-check.sh`: no fixed appsrc caps for the direct path, the `RGB16` relabel, the compressor's checks before `tjCompressFromYUVPlanes()`
+- `captureBin.cpp` (#171): `capture_range_y()`, `capture_range_c()` and their NEON forms, called by `capture_yuy2_row()` and `capture_yuy2_rows_420()`
+- `test/run-capture-yuv-range-test.sh` (#171): the expansion for all 256 values, the two split functions on rows with a NEON part and a scalar tail; listed in the host-runnable tests of `.github/workflows/source-contracts.yml`
 
 ## 9. G2D Copy Without Colour Conversion (`--g2dcopy` / JSON `g2d_copy`)
 

@@ -71,28 +71,69 @@ static int capture_subsampling_to_tjsamp(gint subsampling)
     }
 }
 
+// #171: 카메라 YUY2 는 제한 범위(밝기 16~235, 색차 16~240) 값이다. JPEG(JFIF)는 YCbCr 을 전체 범위로
+// 읽으므로 그대로 담으면 검정이 뜨고 채도가 낮아 보인다. G2D 경로(RGBx 로 바꾼 뒤 압축)와 같은 값이
+// 되도록 평면으로 나누면서 넓힌다: 밝기 (Y-16)*255/219, 색차 (C-128)*255/224+128. 표 대신 고정소수
+// (149/128, 146/128)로 곱해 반올림·포화하므로 NEON 경로가 16화소씩 같은 식을 쓴다. 이상값과의 차이는
+// 1 이하이고, NEON 과 나머지 화소의 스칼라 결과는 비트까지 같다(test/run-capture-yuv-range-test.sh).
+static inline guint8 capture_range_y(guint8 y)
+{
+    const gint t = ((y > 16 ? y - 16 : 0) * 149 + 64) >> 7;
+    return (guint8)(t > 255 ? 255 : t);
+}
+
+static inline guint8 capture_range_c(guint8 c)
+{
+    gint t = ((c - 128) * 146 + 64) >> 7;   // 음수도 산술 자리이동(내림)이라 NEON 의 반올림 자리이동과 같다
+    t = t < -128 ? -128 : (t > 127 ? 127 : t);
+    return (guint8)(t + 128);
+}
+
+#ifdef __aarch64__
+static inline uint8x16_t capture_range_y_q(uint8x16_t y)
+{
+    const uint8x16_t d = vqsubq_u8(y, vdupq_n_u8(16));
+    const uint16x8_t lo = vmull_u8(vget_low_u8(d), vdup_n_u8(149));
+    const uint16x8_t hi = vmull_high_u8(d, vdupq_n_u8(149));
+    return vqrshrn_high_n_u16(vqrshrn_n_u16(lo, 7), hi, 7);
+}
+
+static inline uint8x16_t capture_range_c_q(uint8x16_t c)
+{
+    const uint8x16_t bias = vdupq_n_u8(128);
+    int16x8_t lo = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(c), vget_low_u8(bias)));
+    int16x8_t hi = vreinterpretq_s16_u16(vsubl_high_u8(c, bias));
+    lo = vrshrq_n_s16(vmulq_n_s16(lo, 146), 7);
+    hi = vrshrq_n_s16(vmulq_n_s16(hi, 146), 7);
+    const int8x16_t s = vqmovn_high_s16(vqmovn_s16(lo), hi);
+    return veorq_u8(vreinterpretq_u8_s8(s), bias);   // s8 에 128 을 더한 u8
+}
+#endif
+
 // #158: YUY2 한 줄을 밝기·색차 평면의 한 줄씩으로 푼다(cw = 한 줄의 색차 개수 = 폭 / 2).
+// #171: 푸는 김에 값을 전체 범위로 넓힌다.
 static inline void capture_yuy2_row(const guint8 *p, gint cw, guint8 *y, guint8 *u, guint8 *v)
 {
     gint x = 0;
 #ifdef __aarch64__
     for (; x + 16 <= cw; x += 16) {
         uint8x16x4_t q = vld4q_u8(p + 4 * x);   // 0 = 짝수 화소 Y, 1 = U, 2 = 홀수 화소 Y, 3 = V
-        uint8x16x2_t yy = {{q.val[0], q.val[2]}};
+        uint8x16x2_t yy = {{capture_range_y_q(q.val[0]), capture_range_y_q(q.val[2])}};
         vst2q_u8(y + 2 * x, yy);
-        vst1q_u8(u + x, q.val[1]);
-        vst1q_u8(v + x, q.val[3]);
+        vst1q_u8(u + x, capture_range_c_q(q.val[1]));
+        vst1q_u8(v + x, capture_range_c_q(q.val[3]));
     }
 #endif
     for (; x < cw; x++) {
-        y[2 * x] = p[4 * x];
-        u[x] = p[4 * x + 1];
-        y[2 * x + 1] = p[4 * x + 2];
-        v[x] = p[4 * x + 3];
+        y[2 * x] = capture_range_y(p[4 * x]);
+        u[x] = capture_range_c(p[4 * x + 1]);
+        y[2 * x + 1] = capture_range_y(p[4 * x + 2]);
+        v[x] = capture_range_c(p[4 * x + 3]);
     }
 }
 
 // #158: YUY2 두 줄을 풀면서 색차는 두 줄의 반올림 평균으로 한 줄을 만든다(4:2:0).
+// #171: 밝기는 화소마다, 색차는 평균을 낸 뒤 전체 범위로 넓힌다(식이 선형이라 순서는 결과를 바꾸지 않는다).
 static inline void capture_yuy2_rows_420(const guint8 *p0, const guint8 *p1, gint cw,
                                          guint8 *y0, guint8 *y1, guint8 *u, guint8 *v)
 {
@@ -100,25 +141,27 @@ static inline void capture_yuy2_rows_420(const guint8 *p0, const guint8 *p1, gin
 #ifdef __aarch64__
     for (; x + 16 <= cw; x += 16) {
         uint8x16x4_t a = vld4q_u8(p0 + 4 * x), b = vld4q_u8(p1 + 4 * x);
-        uint8x16x2_t ya = {{a.val[0], a.val[2]}}, yb = {{b.val[0], b.val[2]}};
+        uint8x16x2_t ya = {{capture_range_y_q(a.val[0]), capture_range_y_q(a.val[2])}};
+        uint8x16x2_t yb = {{capture_range_y_q(b.val[0]), capture_range_y_q(b.val[2])}};
         vst2q_u8(y0 + 2 * x, ya);
         vst2q_u8(y1 + 2 * x, yb);
-        vst1q_u8(u + x, vrhaddq_u8(a.val[1], b.val[1]));
-        vst1q_u8(v + x, vrhaddq_u8(a.val[3], b.val[3]));
+        vst1q_u8(u + x, capture_range_c_q(vrhaddq_u8(a.val[1], b.val[1])));
+        vst1q_u8(v + x, capture_range_c_q(vrhaddq_u8(a.val[3], b.val[3])));
     }
 #endif
     for (; x < cw; x++) {
-        y0[2 * x] = p0[4 * x];
-        y0[2 * x + 1] = p0[4 * x + 2];
-        y1[2 * x] = p1[4 * x];
-        y1[2 * x + 1] = p1[4 * x + 2];
-        u[x] = (guint8)((p0[4 * x + 1] + p1[4 * x + 1] + 1) >> 1);
-        v[x] = (guint8)((p0[4 * x + 3] + p1[4 * x + 3] + 1) >> 1);
+        y0[2 * x] = capture_range_y(p0[4 * x]);
+        y0[2 * x + 1] = capture_range_y(p0[4 * x + 2]);
+        y1[2 * x] = capture_range_y(p1[4 * x]);
+        y1[2 * x + 1] = capture_range_y(p1[4 * x + 2]);
+        u[x] = capture_range_c((guint8)((p0[4 * x + 1] + p1[4 * x + 1] + 1) >> 1));
+        v[x] = capture_range_c((guint8)((p0[4 * x + 3] + p1[4 * x + 3] + 1) >> 1));
     }
 }
 
 // #158: 직접 압축. 표본의 캡스는 RGB16 이지만 내용은 카메라의 YUY2(4:2:2) 그대로다 - G2D 는 이 채널
 // 절반을 변환 없이 복사만 했다. Y·U·V 평면으로 나눠 tjCompressFromYUVPlanes 로 압축한다(RGB 변환 없음).
+// 나누면서 제한 범위 값을 전체 범위로 넓힌다(#171, capture_range_y/capture_range_c).
 // 화질과 DCT 선택은 compress_frame_to_jpeg 의 tjCompress2 와 같고, 반환 버퍼도 호출한 쪽이 tjFree 한다.
 static unsigned char *compress_yuy2_to_jpeg(GstSample *sample, long *jpeg_size, CaptureData *info)
 {
