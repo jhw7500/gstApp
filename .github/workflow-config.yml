@@ -80,5 +80,7 @@ workflows:
     description: "OpenCode integration (manual)"
 
   opencode-auto-review:
-    enabled: true
+    # 꺼 둠: 공급자 구독이 끝나 리뷰를 요청할 때마다 실패한 체크만 남는다.
+    # jhw7500/automation#239가 해결되면 true 로 되돌린다.
+    enabled: false
     description: "OpenCode automatic PR review (zai-coding-plan/glm-4.7)"
