@@ -3,6 +3,7 @@
 # captureBin.cpp 의 함수 본문을 그대로 꺼내 빌드한다(로직을 시험에 복제하지 않는다).
 #
 # - 호스트 g++ : 스칼라 경로(나머지 화소 처리)를 시험한다. SDK·보드 없이 돈다.
+# - 소스 검사 : NEON 루프가 넓힌 값만 저장하는지, NEON 계수가 스칼라와 같은지 본다(CI 에서도 돈다).
 # - SDK + qemu : aarch64 로 빌드해 NEON 경로까지 시험한다. 둘 중 하나라도 없으면 건너뛴다고
 #   찍고 넘어간다. REQUIRE_NEON=1 이면 건너뛰는 대신 실패한다.
 set -euo pipefail
@@ -172,6 +173,116 @@ int main(void)
 test_source = (test_source.replace('@SCALAR@', scalar)
                .replace('@VECTOR@', vector).replace('@SPLIT@', split))
 Path(sys.argv[1]).write_text(test_source, encoding='utf-8')
+PY
+
+# 보드의 1080p·720p 는 cw 가 16 의 배수라 NEON 루프만 탄다. 그런데 호스트 g++ 는 NEON 코드를
+# 빌드하지 않고 CI 에는 SDK·qemu 가 없어 아래 NEON 단계가 건너뛰어진다. 그래서 두 NEON 루프가
+# 넓힘 함수를 거친 값만 저장하는지, NEON 넓힘의 계수·자리이동·오프셋이 스칼라와 같은지를 소스에서
+# 본다. 값 자체는 NEON 단계가 확인하므로, NEON 넓힘을 바꿀 때는 REQUIRE_NEON=1 로 돌리고 이 검사를
+# 같이 고친다.
+python3 - <<'PY'
+from pathlib import Path
+import re
+
+source = Path('captureBin.cpp').read_text(encoding='utf-8')
+errors = []
+
+
+def function_text(signature):
+    start = source.find(signature)
+    if start < 0:
+        raise SystemExit(f'missing production function: {signature}')
+    opening = source.find('{', start)
+    depth = 1
+    pos = opening + 1
+    while pos < len(source) and depth:
+        if source[pos] == '{':
+            depth += 1
+        elif source[pos] == '}':
+            depth -= 1
+        pos += 1
+    if depth:
+        raise SystemExit(f'unterminated production function: {signature}')
+    return source[start:pos]
+
+
+def compact(text):
+    return re.sub(r'\s+', '', text)
+
+
+def neon_loop(signature, name):
+    match = re.search(r'#ifdef __aarch64__\n(.*?)\n#endif', function_text(signature), re.S)
+    if not match:
+        errors.append(f'{name}: NEON loop not found')
+        return ''
+    return compact(match.group(1))
+
+
+loops = {
+    'capture_yuy2_row': (
+        neon_loop('static inline void capture_yuy2_row(', 'capture_yuy2_row'),
+        ['capture_range_y_q(q.val[0])', 'capture_range_y_q(q.val[2])',
+         'capture_range_c_q(q.val[1])', 'capture_range_c_q(q.val[3])'], 1),
+    'capture_yuy2_rows_420': (
+        neon_loop('static inline void capture_yuy2_rows_420(', 'capture_yuy2_rows_420'),
+        ['capture_range_y_q(a.val[0])', 'capture_range_y_q(a.val[2])',
+         'capture_range_y_q(b.val[0])', 'capture_range_y_q(b.val[2])',
+         'capture_range_c_q(vrhaddq_u8(a.val[1],b.val[1]))',
+         'capture_range_c_q(vrhaddq_u8(a.val[3],b.val[3]))'], 2),
+}
+luma_pair = re.compile(r'capture_range_y_q\(\w+\.val\[[02]\]\),capture_range_y_q\(\w+\.val\[[02]\]\)')
+for name, (loop, expressions, luma_stores) in loops.items():
+    for expression in expressions:
+        if expression not in loop:
+            errors.append(f'{name}: NEON loop lacks {expression}')
+    chroma = re.findall(r'vst1q_u8\([^,]+,(.*?)\);', loop)
+    if len(chroma) != 2:
+        errors.append(f'{name}: expected 2 NEON chroma stores, found {len(chroma)}')
+    for value in chroma:
+        if not value.startswith('capture_range_c_q('):
+            errors.append(f'{name}: NEON chroma store without expansion: {value}')
+    luma = re.findall(r'vst2q_u8\([^,]+,(\w+)\);', loop)
+    if len(luma) != luma_stores:
+        errors.append(f'{name}: expected {luma_stores} NEON luma stores, found {len(luma)}')
+    for variable in luma:
+        init = re.search(r'uint8x16x2_t' + re.escape(variable) + r'=\{\{(.*?)\}\};', loop)
+        if not init or not luma_pair.fullmatch(init.group(1)):
+            errors.append(f'{name}: NEON luma store {variable} is not built from capture_range_y_q')
+
+scalar_y = compact(function_text('static inline guint8 capture_range_y('))
+scalar_c = compact(function_text('static inline guint8 capture_range_c('))
+vector_y = compact(function_text('static inline uint8x16_t capture_range_y_q('))
+vector_c = compact(function_text('static inline uint8x16_t capture_range_c_q('))
+match_y = re.search(r'\(\(y>(\d+)\?y-(\d+):0\)\*(\d+)\+(\d+)\)>>(\d+);', scalar_y)
+match_c = re.search(r'\(\(c-(\d+)\)\*(\d+)\+(\d+)\)>>(\d+);', scalar_c)
+if not match_y or not match_c:
+    errors.append('scalar expansion formula not recognised')
+else:
+    low, offset, mult, rounding, shift = (int(v) for v in match_y.groups())
+    if low != offset or rounding != 1 << (shift - 1):
+        errors.append('scalar luma expansion is not a rounded shift of (y - offset)')
+    for token in (f'vqsubq_u8(y,vdupq_n_u8({offset}))',
+                  f'vmull_u8(vget_low_u8(d),vdup_n_u8({mult}))',
+                  f'vmull_high_u8(d,vdupq_n_u8({mult}))',
+                  f'vqrshrn_high_n_u16(vqrshrn_n_u16(lo,{shift}),hi,{shift})'):
+        if token not in vector_y:
+            errors.append(f'capture_range_y_q differs from capture_range_y: lacks {token}')
+    bias, mult, rounding, shift = (int(v) for v in match_c.groups())
+    if rounding != 1 << (shift - 1):
+        errors.append('scalar chroma expansion is not a rounded shift')
+    for token in (f'vdupq_n_u8({bias})',
+                  'vsubl_u8(vget_low_u8(c),vget_low_u8(bias))', 'vsubl_high_u8(c,bias)',
+                  f'lo=vrshrq_n_s16(vmulq_n_s16(lo,{mult}),{shift})',
+                  f'hi=vrshrq_n_s16(vmulq_n_s16(hi,{mult}),{shift})',
+                  'vqmovn_high_s16(vqmovn_s16(lo),hi)', 'veorq_u8(vreinterpretq_u8_s8(s),bias)'):
+        if token not in vector_c:
+            errors.append(f'capture_range_c_q differs from capture_range_c: lacks {token}')
+
+if errors:
+    for error in errors:
+        print(error)
+    raise SystemExit('capture yuv range test (NEON source check): FAILED')
+print('capture yuv range test (NEON source check): PASSED')
 PY
 
 ${CXX:-g++} -std=c++11 -O2 -Wall -Wextra -Werror \
