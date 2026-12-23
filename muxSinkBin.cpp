@@ -550,6 +550,10 @@ gboolean MuxSinkBin::isSplitRunningTimeFresh() {
   return g_atomic_int_get(&muxSinkData.split_rt_stale) == 0;
 }
 
+gint MuxSinkBin::getSplitNameMinute() {
+  return g_atomic_int_get(&muxSinkData.split_name_min);
+}
+
 gchararray format_location(GstElement *sink, guint arg0, gpointer data) {
   MuxSinkData *info = (MuxSinkData *)data;
   GDateTime *datetime = g_date_time_new_now_local();
@@ -596,6 +600,7 @@ gchararray format_location(GstElement *sink, guint arg0, gpointer data) {
       naming_epoch_sec = split_target_epoch - duration_sec;
     }
   }
+  g_atomic_int_set(&info->split_name_min, (gint)(naming_epoch_sec / 60));
   
   g_mutex_lock(&timestamp_cache_mutex);
   if (naming_epoch_sec != last_cache_unix_sec) {
@@ -726,6 +731,7 @@ MuxSinkBin::MuxSinkBin() {
   muxSinkData.split_msec = 0;
   muxSinkData.split_running_time = GST_CLOCK_TIME_NONE;
   muxSinkData.split_rt_stale = 1;  /* 아직 조각이 열리지 않았다 */
+  muxSinkData.split_name_min = -1;
   muxSinkData.last_timestamp = NULL;
   muxSinkData.last_running_time = GST_CLOCK_TIME_NONE;
   muxSinkData.last_end_time = GST_CLOCK_TIME_NONE;

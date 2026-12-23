@@ -46,6 +46,9 @@ typedef struct _MuxSinkData
      * '다른 채널의 이전 조각 running-time' 을 섞어 비교해 분 단위 가짜 스큐를 만든다.
      * 64bit running-time 자체는 메인 루프만 만지고, 스레드 간 공유는 이 32bit 원자값으로 한정한다. */
     gint split_rt_stale;
+    /* 지금 열려 있는 파일의 이름에 들어간 분(unix 초 / 60). format_location(스트리밍 스레드)이
+     * 쓰고 splitCheck(메인 루프)가 읽으므로 32bit 원자값으로 둔다. 아직 열지 않았으면 -1. */
+    gint split_name_min;
 } MuxSinkData;
 
 void setSplitTargetEpoch(gint64 epoch_sec);
@@ -74,6 +77,7 @@ public :
     GstClockTime getSplitRunningTime();
     void setSplitRunningTime(GstClockTime rt);
     gboolean isSplitRunningTimeFresh();
+    gint getSplitNameMinute();
     void handle_last_sample();
     void handleFragmentOpened(const gchar *location, GstClockTime running_time);
     void handleFragmentClosed(const gchar *location, GstClockTime running_time, GstClockTime duration);
