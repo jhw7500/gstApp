@@ -498,24 +498,28 @@ static gint split_rel_msec(gint sm, guint8 startSec) {
   return (sm - (startSec % 60) * 1000 + MILLISECONDS_IN_MINUTE) % MILLISECONDS_IN_MINUTE;
 }
 
-/* split_rt 에서 자르면 이번 목표 분의 파일을 두 번 여는 채널이 있는가.
+/* split_rt 에서 자르면 모든 채널이 이번 목표 분의 파일을 두 번 열 뿐인가.
  * 파일명은 분 단위라 두 번째가 같은 경로를 열어 앞 조각을 덮어쓴다 (이슈 #94).
  *   - 지금 열린 파일이 이미 이번 분 이름이다 (:59 초 기동의 첫 파일, 방금 지난 자연 분할).
- *   - 자연 분할(max-size-time)이 split_rt 이전에 걸려 있다. 곧 이번 분 이름으로 열린다. */
+ *   - 자연 분할(max-size-time)이 split_rt 이전에 걸려 있다. 곧 이번 분 이름으로 열린다.
+ * 한 채널이라도 아니면 자른다. 첫 파일이 :59.0 을 사이에 두고 열리면 채널마다 이름의 분이 갈리는데,
+ * 그대로 두면 이번 분 파일이 없는 채널이 생겨 그 분이 완료되지 않는다(이관도 되지 않는다). */
 static gboolean split_repeats_minute(MuxSinkBin *muxSinkBin, GstClockTime split_rt) {
   const gint name_min = (gint)(getSplitTargetEpoch() / 60);
   const GstClockTime fragment = (GstClockTime)cmdArg.duration * 60 * GST_SECOND;
+  gboolean has_channel = FALSE;
 
   for (guint8 i = 0; i < MAX_CHANNEL; i++) {
     if (!cmdArg.cam[i].enable) continue;
     if ((g_link_disconnect_mask >> i) & 1) continue;
-    if (muxSinkBin[i].getSplitNameMinute() == name_min) return TRUE;
+    has_channel = TRUE;
+    if (muxSinkBin[i].getSplitNameMinute() == name_min) continue;
     GstClockTime rt = muxSinkBin[i].getSplitRunningTime();
-    if (muxSinkBin[i].isSplitRunningTimeFresh() && GST_CLOCK_TIME_IS_VALID(rt) &&
-        GST_CLOCK_TIME_IS_VALID(split_rt) && split_rt >= rt + fragment)
-      return TRUE;
+    if (!muxSinkBin[i].isSplitRunningTimeFresh() || !GST_CLOCK_TIME_IS_VALID(rt) ||
+        !GST_CLOCK_TIME_IS_VALID(split_rt) || split_rt < rt + fragment)
+      return FALSE;
   }
-  return FALSE;
+  return has_channel;
 }
 
 static void splitCheck(gpointer data, guint8 startSec) {
@@ -657,7 +661,7 @@ static void splitCheck(gpointer data, guint8 startSec) {
     if (is_fully_aligned) {
       GstClockTime split_rt = need_first_split ? split_common_running_time() : GST_CLOCK_TIME_NONE;
       if (need_first_split && split_repeats_minute(muxSinkBin, split_rt)) {
-        /* 이미 허용 오차 안이고 이번 분 파일도 열렸거나 곧 열린다. 자르면 그 앞부분만 잃는다. */
+        /* 이미 허용 오차 안이고 모든 채널의 이번 분 파일이 열렸거나 곧 열린다. 자르면 그 앞부분만 잃는다. */
         __LOG(LOG_NOTICE, "[GST][%s:%d] initial alignment split skipped: this minute's file is open or due",
               _FILE_, __LINE__);
         need_first_split = FALSE;

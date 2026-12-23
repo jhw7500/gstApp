@@ -20,7 +20,9 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <iterator>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -255,7 +257,7 @@ static Result simulate(const Scenario &sc) {
 }
 
 /* splitCheck 와 format_location 의 상태가 함수 안 static 이라 실행마다 새 프로세스가 필요하다. */
-struct Brief { gint reopened; gint64 lost_us, late_us, spread_us; gint forced; };
+struct Brief { gint reopened; gint64 lost_us, late_us, spread_us; gint forced, gaps; };
 static Brief run(const Scenario &sc, bool verbose = false) {
   int fd[2];
   if (pipe(fd) != 0) exit(2);
@@ -264,7 +266,7 @@ static Brief run(const Scenario &sc, bool verbose = false) {
   if (pid < 0) exit(2);
   if (pid == 0) {
     Result r = simulate(sc);
-    Brief b = {r.reopened, r.lost_us, 0, 0, 0};
+    Brief b = {r.reopened, r.lost_us, 0, 0, 0, 0};
     /* 채널별 마지막 파일이 분 시작에서 얼마나 떨어져 열렸고, 채널끼리 내용이 얼마나 다른가 */
     std::map<gint, File> last;
     for (const File &f : r.files) last[f.ch] = f;
@@ -277,6 +279,12 @@ static Brief run(const Scenario &sc, bool verbose = false) {
       hi = std::max(hi, kv.second.rt_us);
     }
     b.spread_us = hi - lo;
+    /* 파일이 없는 채널이 있는 분의 수. 앱은 모든 채널이 같은 분의 파일을 닫아야 그 분을 완료로 표시한다.
+     * 첫 분은 이름이 갈린 시작에서 어차피 채우지 못하고, 마지막 분은 실행이 끝나 잘리므로 세지 않는다. */
+    std::map<std::string, std::set<gint>> minutes;
+    for (const File &f : r.files) minutes[f.name.substr(0, f.name.find("-ch"))].insert(f.ch);
+    for (auto it = minutes.begin(); it != minutes.end(); ++it)
+      b.gaps += it != minutes.begin() && std::next(it) != minutes.end() && it->second.size() < sc.ch.size();
     for (const std::string &l : logs) b.forced += l.find("Snap-back split") != std::string::npos;
     if (verbose) {
       for (const std::string &l : logs) printf("      log %s\n", l.c_str());
@@ -298,8 +306,8 @@ static Brief run(const Scenario &sc, bool verbose = false) {
 
 static gint failures = 0;
 static void expect(const char *kind, const char *name, bool ok, const Brief &b) {
-  printf("%-4s [%s] %s (reopened %d, lost %.2fs, last file %.2fs from the minute, spread %.2fs, forced %d)\n",
-         ok ? "ok" : "FAIL", kind, name, b.reopened, b.lost_us / 1e6, b.late_us / 1e6, b.spread_us / 1e6, b.forced);
+  printf("%-4s [%s] %s (reopened %d, lost %.2fs, last file %.2fs from the minute, spread %.2fs, forced %d, gaps %d)\n",
+         ok ? "ok" : "FAIL", kind, name, b.reopened, b.lost_us / 1e6, b.late_us / 1e6, b.spread_us / 1e6, b.forced, b.gaps);
   failures += !ok;
 }
 
@@ -387,8 +395,19 @@ int main(int argc, char **argv) {
   b = run(sc, verbose);
   expect("keep", "a 3s late channel is seen while the others roll over", b.forced > 0 && b.spread_us == 0, b);
 
-  /* 10. 시작 시각 0.1초 간격 x 타이머 위상 5가지 x 기동 지연 3가지: 어떤 시작에서도 같은 이름을 다시 열지 않는다. */
-  gint runs = 0, bad = 0, misaligned = 0;
+  /*    첫 파일이 :59.0 을 사이에 두고 열려 채널마다 이름의 분이 다르면(값은 2026-10-17 10:58 로그에서 가져왔다)
+   *    정렬해야 한다. 건너뛰면 다음 분의 파일이 없는 채널이 생겨 그 분이 완료되지 않는다. */
+  for (gint late : {0, 2}) {
+    sc = start_at(-1.600, -1.328, 0.104, 0.272, 4);
+    for (gint i = late; i < late + 2; i++) sc.ch[i].first_open_us += 919000;
+    b = run(sc, verbose);
+    expect("keep", late ? "first files in two minutes, ch2 and ch3 later" : "first files in two minutes, ch0 and ch1 later",
+           b.gaps == 0 && b.late_us < 1500000, b);
+  }
+
+  /* 10. 시작 시각 0.1초 간격 x 타이머 위상 5가지 x 기동 지연 3가지(3.6초까지): 두 채널이 함께 열리면
+   *     같은 이름을 다시 열지 않고 빠지는 분도 없다. */
+  gint runs = 0, bad = 0, misaligned = 0, gaps = 0;
   gint64 lost = 0;
   for (gint start = 0; start < 600; start++)
     for (double phase : {0.02, 0.12, 0.22, 0.32, 0.42})
@@ -399,10 +418,11 @@ int main(int argc, char **argv) {
         bad += b.reopened > 0;
         lost += b.lost_us;
         misaligned += b.late_us >= 5000000;
+        gaps += b.gaps > 0;
       }
-  printf("%-4s [change] sweep: %d starts, %d reopened a minute (%.1fs lost), %d left 5s or more from the minute\n",
-         bad || misaligned ? "FAIL" : "ok", runs, bad, lost / 1e6, misaligned);
-  failures += bad || misaligned;
+  printf("%-4s [change] sweep: %d starts, %d reopened a minute (%.1fs lost), %d left 5s or more from the minute, %d with gaps\n",
+         bad || misaligned || gaps ? "FAIL" : "ok", runs, bad, lost / 1e6, misaligned, gaps);
+  failures += bad || misaligned || gaps;
 
   printf("split minute name test: %s\n", failures ? "FAILED" : "PASSED");
   return failures ? 1 : 0;
