@@ -180,6 +180,7 @@ struct Scenario {
   std::vector<Channel> ch;
   gint extra_ch = -1;       /* 이 채널만 extra_rt_us 에서 한 번 더 자른다(실제 어긋남 만들기) */
   gint64 extra_rt_us = 0;
+  gint64 stream_lead_us = 0; /* STREAM_START 가 첫 파일보다 이만큼 먼저 온다 */
 };
 struct File { gint ch; std::string name; gint64 wall_us, rt_us; };
 struct Result {
@@ -233,6 +234,8 @@ static Result simulate(const Scenario &sc) {
     if (at >= end) break;
     now_us = at;
     if (what == TIMER) {
+      for (gint i = 0; i < n; i++)
+        if (now_us > sc.ch[i].first_open_us - sc.stream_lead_us) mux[i].muxSinkData.start_f = 1;
       splitCheck(&args, 0);
       tick += 500000;
     } else if (what == MESSAGE) {
@@ -414,15 +417,33 @@ int main(int argc, char **argv) {
            b.gaps == 0 && b.late_us < 1500000, b);
   }
 
-  /* 10. 시작 시각 0.1초 간격 x 타이머 위상 5가지 x 기동 지연 3가지(3.6초까지): 두 채널이 함께 열리면
-   *     같은 이름을 다시 열지 않고 빠지는 분도 없다. */
+  /* 10. 타이머는 STREAM_START 만 보고 첫 목표를 정하므로, 첫 파일이 열리기 전에 돌 수 있다. 그 뒤에 연
+   *     첫 파일도 지금 분의 이름이어야 한다. 목표 분의 이름을 쓰면 분 시작의 강제 분할이 그 파일을 덮어쓴다.
+   *     값은 2026-10-19 19:40 로그(4채널, 타이머가 채널들 사이)와 2026-08-10 05:51 로그(타이머가 두 채널보다 먼저)에서 가져왔다. */
+  sc = start_at(-26.700, -26.345, -26.322, 0.355, 4);
+  sc.stream_lead_us = 100000;
+  sc.ch[3].first_open_us = T0 - 26336000;
+  sc.ch[0].first_open_us = T0 - 26315000;
+  sc.ch[1].first_open_us = T0 - 26304000;
+  b = run(sc, verbose);
+  expect("change", "timer between the first files, ch0 and ch1 later", b.reopened == 0 && b.gaps == 0 && b.late_us < 1500000, b);
+  sc = start_at(-19.600, -19.230, -19.294, 0.370);
+  sc.stream_lead_us = 200000;
+  sc.ch[0].first_open_us = T0 - 19156000;
+  b = run(sc, verbose);
+  expect("change", "timer before both first files", b.reopened == 0 && b.gaps == 0 && b.late_us < 1500000, b);
+
+  /* 11. 시작 시각 0.1초 간격 x 타이머 위상 5가지 x 기동 지연 3가지(3.6초까지) x STREAM_START 2가지:
+   *     두 채널이 함께 열리면 같은 이름을 다시 열지 않고 빠지는 분도 없다. */
   gint runs = 0, bad = 0, misaligned = 0, gaps = 0;
   gint64 lost = 0;
   for (gint start = 0; start < 600; start++)
     for (double phase : {0.02, 0.12, 0.22, 0.32, 0.42})
-      for (double boot : {0.15, 0.9, 3.6}) {
+      for (double boot : {0.15, 0.9, 3.6}) for (gint64 lead : {0, 300000}) {
         const double base = start / 10.0 - 60;
-        b = run(start_at(base, base + boot, phase, std::min(boot, 0.9), 2, 200));
+        sc = start_at(base, base + boot, phase, std::min(boot, 0.9), 2, 200);
+        sc.stream_lead_us = lead;
+        b = run(sc);
         runs++;
         bad += b.reopened > 0;
         lost += b.lost_us;

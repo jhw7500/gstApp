@@ -591,7 +591,11 @@ gchararray format_location(GstElement *sink, guint arg0, gpointer data) {
   gint64 split_target_epoch = getSplitTargetEpoch();
   gint64 naming_epoch_sec = current_unix_sec + 1;
 
-  if (split_target_epoch > 0) {
+  /* 목표 분의 이름은 분할로 여는 파일에만 쓴다. 채널의 첫 파일은 분할과 상관없이 열리므로 지금 분의 이름을 쓴다.
+   * 타이머는 STREAM_START 만 보고 첫 목표를 정해 첫 파일보다 먼저 돌 수 있는데, 그때 목표 분의 이름을 쓰면
+   * 분 시작의 강제 분할이 같은 이름을 다시 열어 그때까지의 영상을 덮어쓴다 (이슈 #94). */
+  const gboolean first_file = info->split_name_min <= 0;
+  if (split_target_epoch > 0 && !first_file) {
     gint64 duration_sec = (cmdArg.duration > 0) ? ((gint64)cmdArg.duration * 60) : 60;
     gint64 delta_sec = split_target_epoch - current_unix_sec;
 
