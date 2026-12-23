@@ -360,6 +360,15 @@ int main(int argc, char **argv) {
   b = run(start_at(-0.491, 3.135, 0.092, 0.91, 4), verbose);
   expect("change", "start alignment right after a due rollover", b.reopened == 0, b);
 
+  /*    채널의 내용이 15fps 한 프레임 다르고, 시작 정렬이 자르려는 시각이 두 채널의 자연 분할 사이에 든다. */
+  for (gint later : {0, 1}) {
+    sc = start_at(0.3, 1.2, 0.12, 0.9);
+    sc.ch[later].first_rt_us = 67000;
+    b = run(sc, verbose);
+    expect("change", later ? "start alignment between two due rollovers, ch1 one frame later" : "start alignment between two due rollovers, ch0 one frame later",
+           b.reopened == 0 && b.gaps == 0, b);
+  }
+
   /* 3. 자연 분할이 분 시작 몇 초 전에 이미 새 분 이름으로 열렸는데 시작 정렬이 다시 잘랐다. */
   b = run(start_at(-3, 1.2, 0.1, 0.9), verbose);
   expect("change", "start alignment after the minute's file is open", b.reopened == 0, b);
