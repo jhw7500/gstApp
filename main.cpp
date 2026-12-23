@@ -498,6 +498,32 @@ static gint split_rel_msec(gint sm, guint8 startSec) {
   return (sm - (startSec % 60) * 1000 + MILLISECONDS_IN_MINUTE) % MILLISECONDS_IN_MINUTE;
 }
 
+/* split_rt 에서 자르면 모든 채널이 이번 목표 분의 파일을 두 번 열 뿐인가.
+ * 파일명은 분 단위라 두 번째가 같은 경로를 열어 앞 조각을 덮어쓴다 (이슈 #94).
+ *   - 지금 열린 파일이 이미 이번 분 이름이다 (:59 초 기동의 첫 파일, 방금 지난 자연 분할).
+ *   - 자연 분할(max-size-time)이 split_rt 무렵에 걸려 있다. 곧 이번 분 이름으로 열린다.
+ *     채널끼리 내용이 허용 스큐(split_diff_msec)까지는 다르므로 그만큼 늦은 채널도 넣는다.
+ * 한 채널이라도 아니면 자른다. 첫 파일이 :59.0 을 사이에 두고 열리면 채널마다 이름의 분이 갈리는데,
+ * 그대로 두면 이번 분 파일이 없는 채널이 생겨 그 분이 완료되지 않는다(이관도 되지 않는다). */
+static gboolean split_repeats_minute(MuxSinkBin *muxSinkBin, GstClockTime split_rt) {
+  const gint name_min = (gint)(getSplitTargetEpoch() / 60);
+  const GstClockTime fragment = (GstClockTime)cmdArg.duration * 60 * GST_SECOND;
+  const GstClockTime slack = (GstClockTime)cmdArg.split_diff_msec * GST_MSECOND;
+  gboolean has_channel = FALSE;
+
+  for (guint8 i = 0; i < MAX_CHANNEL; i++) {
+    if (!cmdArg.cam[i].enable) continue;
+    if ((g_link_disconnect_mask >> i) & 1) continue;
+    has_channel = TRUE;
+    if (muxSinkBin[i].getSplitNameMinute() == name_min) continue;
+    GstClockTime rt = muxSinkBin[i].getSplitRunningTime();
+    if (!muxSinkBin[i].isSplitRunningTimeFresh() || !GST_CLOCK_TIME_IS_VALID(rt) ||
+        !GST_CLOCK_TIME_IS_VALID(split_rt) || split_rt + slack < rt + fragment)
+      return FALSE;
+  }
+  return has_channel;
+}
+
 static void splitCheck(gpointer data, guint8 startSec) {
   ThreadArgs *tArgs = (ThreadArgs *)data;
   MuxSinkBin *muxSinkBin = (MuxSinkBin *)tArgs->arg3;
@@ -544,7 +570,9 @@ static void splitCheck(gpointer data, guint8 startSec) {
     /* [내용 기준 스큐] fragment-opened 의 running-time 은 파이프라인 공통 시간축이라
      * 채널 간 직접 비교가 된다. 집계 채널 중 하나라도 값이 없으면 rt_usable 이 꺾이고
      * 기존 벽시계 기준으로 되돌아간다. */
-    GstClockTime rtMax = 0, rtMin = G_MAXUINT64;
+    const gint64 fragment = (gint64)cmdArg.duration * 60 * GST_SECOND;
+    GstClockTime rtRef = GST_CLOCK_TIME_NONE; /* 첫 채널의 값. 나머지는 이 값과의 차이로 잰다 */
+    gint64 rtMax = 0, rtMin = 0;
     gboolean rt_usable = TRUE;
     gint active_count = 0;
 
@@ -580,8 +608,16 @@ static void splitCheck(gpointer data, guint8 startSec) {
        * 그 라운드는 벽시계 기준으로 되돌린다. */
       GstClockTime rt = muxSinkBin[i].getSplitRunningTime();
       if (muxSinkBin[i].isSplitRunningTimeFresh() && GST_CLOCK_TIME_IS_VALID(rt)) {
-        if (rt > rtMax) rtMax = rt;
-        if (rt < rtMin) rtMin = rt;
+        /* 차이를 조각 길이로 접는다. 자연 분할은 채널마다 수십 ms 간격으로 일어나므로, 먼저 연
+         * 채널의 새 값만 도착하고 다음 채널은 아직 열지 않은 순간에는 fresh 여도 서로 다른 조각의
+         * 값이다. 그대로 빼면 조각 길이만큼의 가짜 스큐가 되어 정상 녹화를 자른다
+         * (실측 skew:60000ms, wall-skew:56ms, 이슈 #94). 접으면 어긋난 만큼만 남는다. */
+        if (!GST_CLOCK_TIME_IS_VALID(rtRef)) rtRef = rt;
+        gint64 rel = ((gint64)rt - (gint64)rtRef) % fragment;
+        if (rel > fragment / 2) rel -= fragment;
+        else if (rel < -fragment / 2) rel += fragment;
+        if (rel > rtMax) rtMax = rel;
+        if (rel < rtMin) rtMin = rel;
       } else {
         rt_usable = FALSE;
       }
@@ -597,7 +633,7 @@ static void splitCheck(gpointer data, guint8 startSec) {
     gint skew_ms = wall_skew_ms;
     const gchar *skew_basis = "wall-clock";
     if (active_count > 1 && rt_usable) {
-      skew_ms = (gint)((rtMax - rtMin) / GST_MSECOND);
+      skew_ms = (gint)((rtMax - rtMin) / (gint64)GST_MSECOND);
       skew_basis = "running-time";
     }
     if (active_count > 1 && skew_ms >= cmdArg.split_diff_msec) {
@@ -625,8 +661,14 @@ static void splitCheck(gpointer data, guint8 startSec) {
     }
 
     if (is_fully_aligned) {
+      GstClockTime split_rt = need_first_split ? split_common_running_time() : GST_CLOCK_TIME_NONE;
+      if (need_first_split && split_repeats_minute(muxSinkBin, split_rt)) {
+        /* 이미 허용 오차 안이고 모든 채널의 이번 분 파일이 열렸거나 곧 열린다. 자르면 그 앞부분만 잃는다. */
+        __LOG(LOG_NOTICE, "[GST][%s:%d] initial alignment split skipped: this minute's file is open or due",
+              _FILE_, __LINE__);
+        need_first_split = FALSE;
+      }
       if (need_first_split) {
-        GstClockTime split_rt = split_common_running_time();
         guint issued = 0;
         for (i = 0; i < MAX_CHANNEL; i++) {
           if (!cmdArg.cam[i].enable) continue;
