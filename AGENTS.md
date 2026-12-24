@@ -59,7 +59,9 @@ This repo is often developed on GitHub first, then a curated result is pushed to
 
 ### Tests
 - Tests are shell scripts in `test/`. Run one directly, e.g. `bash test/run-make-deps-test.sh`;
-  exit code 0 means pass. There is no `make test` target.
+  exit code 0 means pass, but read the output for `SKIPPED` parts
+  (`run-capture-yuv-range-test.sh` skips its NEON part without the SDK or qemu). There is no
+  `make test` target.
 - No SDK or board needed: `test/*source-check*.sh`, `test/run-gate-selftest.sh`, and the scripts
   listed in `.github/workflows/source-contracts.yml`. CI runs all of these. Source checks are
   picked up by name; any other host-runnable test must be added to that list by hand.
@@ -67,6 +69,9 @@ This repo is often developed on GitHub first, then a curated result is pushed to
   `run-cfgjson-test.sh` and `run-sync-config-cli-test.sh` (they log in over SSH),
   `run-max9296-board-test.sh`, `run-fps-scenario.sh`, `run-skew55a.sh` and `probe-*.sh`
   (they run on the board itself).
+- `run-record-sync-check.sh` is a measuring tool, not a pass/fail test. It takes an fps value and
+  recorded mp4 files, needs `ffprobe`, and exits 0 even when it reports a sync change, so read the
+  verdict it prints.
 - The others need the Yocto SDK, `qemu-aarch64` or a sibling checkout; read the script before
   running it.
 - `testBin.cpp` is part of gstApp, not a test.
