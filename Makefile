@@ -75,6 +75,12 @@ $(OUTPUT)/gstApp : $(OBJS) main.cpp | $(OUTPUT) $(OBJ)
 	$(CXX) $(CPP_PERF_FLAGS) -o $@ $^ $(ALLFLAGS)
 	mv *.o $(OBJ)
 
+# 빌드가 실패하면 오브젝트가 남는다. 그 뒤 헤더, Makefile, make-for-imx8, .env 를 고쳐 이어서
+# 빌드해도 옛 오브젝트가 섞이지 않게, 모든 오브젝트를 이 파일들에 묶는다. 성공한 빌드는
+# 오브젝트를 옮겨 늘 전부 다시 만들므로 느려지지 않는다. test/run-make-deps-test.sh 가 확인한다.
+# make 인자나 환경변수를 바꾸거나 .env 를 지운 것은 알아차리지 못한다. 그때는 clean 을 먼저 한다.
+$(OBJS) : $(wildcard *.h) Makefile make-for-imx8 $(wildcard .env)
+
 # RTSP 계정 확인 명령. gstApp 과 같은 aes.cpp 로 비밀번호 파일을 읽는다. GStreamer 는 헤더만 쓴다.
 $(OUTPUT)/rtspAccount : rtspAccount.cpp aes.cpp aes.h parser.h util.h | $(OUTPUT)
 	$(CXX) $(CXXFLAGS) -o $@ rtspAccount.cpp aes.cpp $(shell pkg-config --libs json-c)

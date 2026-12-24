@@ -3,7 +3,7 @@
 This file is guidance for agentic coding in `gstApp/`.
 
 ## Scope
-- Repository: `/home/jhw/ai/claude/projects/gstApp`
+- Repository: this directory (the gstApp repository root)
 - Language: C++ with GLib/GStreamer APIs
 - Build system: Makefile only
 - Cursor rules: **none found** (`.cursor/rules/` or `.cursorrules` not present)
@@ -12,7 +12,6 @@ This file is guidance for agentic coding in `gstApp/`.
 ## GitHub/GitLab workflow
 
 This repo is often developed on GitHub first, then a curated result is pushed to company GitLab.
-See `projects/GITLAB_PUBLISH.md`.
 
 ## Quick Commands (from `Makefile`)
 - **First-time setup: `cp .env.example .env`**, then fill in the host paths. `.env` is
@@ -59,9 +58,23 @@ See `projects/GITLAB_PUBLISH.md`.
 - Formatting is manual—match existing style in touched files.
 
 ### Tests
-- No test target or runner in `Makefile`.
-- `testBin.cpp` exists, but no test harness detected.
-- Single-test invocation: **not available** (no test framework configured).
+- Tests are shell scripts in `test/`. Run one directly, e.g. `bash test/run-make-deps-test.sh`;
+  exit code 0 means pass, but read the output for `SKIPPED` parts
+  (`run-capture-yuv-range-test.sh` skips its NEON part without the SDK or qemu). There is no
+  `make test` target.
+- No SDK or board needed: `test/*source-check*.sh`, `test/run-gate-selftest.sh`, and the scripts
+  listed in `.github/workflows/source-contracts.yml`. CI runs all of these. Source checks are
+  picked up by name; any other host-runnable test must be added to that list by hand.
+- The rest are not in CI. **These reach a target board, so get the user's approval first**:
+  `run-cfgjson-test.sh` and `run-sync-config-cli-test.sh` (they log in over SSH),
+  `run-max9296-board-test.sh`, `run-fps-scenario.sh`, `run-skew55a.sh` and `probe-*.sh`
+  (they run on the board itself).
+- `run-record-sync-check.sh` is a measuring tool, not a pass/fail test. It takes an fps value and
+  recorded mp4 files, needs `ffprobe`, and exits 0 even when it reports a sync change, so read the
+  verdict it prints.
+- The others need the Yocto SDK, `qemu-aarch64` or a sibling checkout; read the script before
+  running it.
+- `testBin.cpp` is part of gstApp, not a test.
 
 ## Code Style Guidelines (observed patterns)
 
