@@ -121,6 +121,7 @@ jobs:
           # NEON 경로 실행은 SDK 와 qemu-aarch64 가 있을 때만 돌고, 여기서는 건너뛴다고 찍는다.
           tests="
             test/run-capture-yuv-range-test.sh
+            test/run-make-deps-test.sh
             test/run-make-for-imx8-test.sh
             test/run-max9296-controls-test.sh
             test/run-max9296-prepare-test.sh
