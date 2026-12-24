@@ -2531,9 +2531,8 @@ gboolean RtspServerBin::audioInit() {
       G_TYPE_BOOLEAN, TRUE, GST_RTSP_PERM_MEDIA_FACTORY_CONSTRUCT,
       G_TYPE_BOOLEAN, TRUE, NULL);
 
-  __LOG(LOG_NOTICE, "[RTSP][%s:%d]stream ready at rtsp://%s:%s@127.0.0.1:%s%s",
-        _FILE_, __LINE__, cmdArg.rtsp_id, cmdArg.rtsp_passwd, cmdArg.rtsp_port,
-        point);
+  __LOG(LOG_NOTICE, "[RTSP][%s:%d]stream ready at rtsp://%s:*****@127.0.0.1:%s%s",
+        _FILE_, __LINE__, cmdArg.rtsp_id, cmdArg.rtsp_port, point);
 
   g_free(point);
 

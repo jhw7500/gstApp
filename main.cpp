@@ -848,8 +848,8 @@ gint getPasswdWithAES(CmdArg *arg) {
   } else
     arg->rtsp_passwd = strdup(passwd);
 
-  __LOG(LOG_INFO, "[CFG][%s:%d] id : %s, passwd : %s", _FILE_, __LINE__,
-        arg->rtsp_id, arg->rtsp_passwd);
+  __LOG(LOG_INFO, "[CFG][%s:%d] id : %s, passwd : *****", _FILE_, __LINE__,
+        arg->rtsp_id);
 
   return ret;
 }

@@ -9,6 +9,9 @@ static int g_checks = 0;
 static int g_failures = 0;
 static gint g_json_open_count = 0;
 static gchar g_critical_logs[32768] = {0};
+static const gchar RTSP_TEST_SECRET[] = "s3cret-for-test";
+static gint g_secret_logs = 0;
+static gchar g_rtsp_account_log[1024] = {0};
 
 enum BorrowedField {
     BORROWED_VHL_NAME,
@@ -61,6 +64,10 @@ void mylog(gint opt, const gchar *format, ...)
     va_start(args, format);
     g_vsnprintf(message, sizeof(message), format, args);
     va_end(args);
+    if (strstr(message, RTSP_TEST_SECRET) != NULL)
+        ++g_secret_logs;
+    if (strstr(message, "rtspID:") != NULL)
+        g_strlcpy(g_rtsp_account_log, message, sizeof(g_rtsp_account_log));
     if (opt == LOG_CRIT) {
         g_strlcat(g_critical_logs, message, sizeof(g_critical_logs));
         g_strlcat(g_critical_logs, "\n", sizeof(g_critical_logs));
@@ -1068,6 +1075,28 @@ static void test_integer_zero_one_still_accepted_for_bool(void)
     }
 }
 
+/* 시작 요약 로그는 NOTICE 라 배포 기본 설정에서 파일로 남는다. 아이디는 남기되
+ * 비밀번호는 남기지 않는다. */
+static void test_rtsp_summary_log_hides_password(void)
+{
+    gchar appname[] = "gstApp";
+    ParserClass parser;
+    parser.init_arg(appname);
+    parser.arg.stream_en[STREAM_REC] = FALSE;
+    parser.arg.stream_en[STREAM_RTSP] = TRUE;
+    parser.arg.stream_en[STREAM_CAP] = FALSE;
+    parser.arg.rtsp_id = "viewer";
+    parser.arg.rtsp_passwd = RTSP_TEST_SECRET;
+    g_secret_logs = 0;
+    g_rtsp_account_log[0] = '\0';
+
+    (void)parser.check_arg();
+
+    CHECK(strstr(g_rtsp_account_log, "rtspID:viewer,") != NULL);
+    CHECK(strstr(g_rtsp_account_log, "rtspPW:*****,") != NULL);
+    CHECK(g_secret_logs == 0);
+}
+
 int main(void)
 {
     test_merged_runtime_uses_exact_path_once_and_reads_vcm();
@@ -1084,6 +1113,7 @@ int main(void)
     test_deprecated_dz_is_fatal_and_still_releases_root();
     test_reparse_keeps_previous_root_when_key_is_omitted();
     test_out_of_range_split_sec_falls_back_to_default();
+    test_rtsp_summary_log_hides_password();
     test_wrong_typed_string_leaves_destination_untouched();
     test_wrong_typed_bool_leaves_destination_untouched();
     test_array_in_scalar_slot_leaves_destination_untouched();
