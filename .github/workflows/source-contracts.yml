@@ -126,6 +126,7 @@ jobs:
             test/run-max9296-prepare-test.sh
             test/run-safe-write-file-test.sh
             test/run-split-minute-name-test.sh
+            test/run-update-bin-stale-test.sh
           "
           fail=0
           n=0
