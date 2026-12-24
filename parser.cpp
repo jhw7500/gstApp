@@ -1435,10 +1435,10 @@ gint ParserClass::check_arg() {
 
   if (arg.stream_en[STREAM_RTSP]) {
     __LOG(LOG_NOTICE,
-          "[%s][%s:%d] rtspID:%s, rtspPW:%s, rtspPort:%s ch0 fps:%d, ch1 "
+          "[%s][%s:%d] rtspID:%s, rtspPW:*****, rtspPort:%s ch0 fps:%d, ch1 "
           "fps:%d, ch2 fps:%d, ch3 fps:%d",
-          LOG_KEY, _FILE_, __LINE__, arg.rtsp_id, arg.rtsp_passwd,
-          arg.rtsp_port, arg.fps[STREAM_RTSP][0], arg.fps[STREAM_RTSP][1],
+          LOG_KEY, _FILE_, __LINE__, arg.rtsp_id, arg.rtsp_port,
+          arg.fps[STREAM_RTSP][0], arg.fps[STREAM_RTSP][1],
           arg.fps[STREAM_RTSP][2], arg.fps[STREAM_RTSP][3]);
 
     __LOG(LOG_NOTICE,

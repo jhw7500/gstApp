@@ -276,8 +276,9 @@ int AESClass::encrypt_get_passwd(const char *filename, char *passwd)
 	{
 		if( !feof(fp) )
 		{
+			/* DEC is used as a string below, so its last byte must stay 0. */
 			memset(ENC, 0, sizeof(BYTE) * 1024);
-			read_size = fread(ENC, 1, 1024, fp);
+			read_size = fread(ENC, 1, sizeof(ENC) - 1, fp);
 			if(read_size == 0)
 			{
 				ret = (-EINVAL);
@@ -341,7 +342,7 @@ int AESClass::encrypt_change_passwd(const char *filename, char *cur_passwd, cons
 		if( !feof(fp) )
 		{
 			memset(ENC, 0x00, sizeof(BYTE) * 1024);
-			read_size = fread(ENC, 1, 1024, fp);
+			read_size = fread(ENC, 1, sizeof(ENC) - 1, fp);
 			if(read_size == 0)
 			{
 				printf("failed to read\n");

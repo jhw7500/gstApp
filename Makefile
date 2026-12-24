@@ -75,6 +75,13 @@ $(OUTPUT)/gstApp : $(OBJS) main.cpp | $(OUTPUT) $(OBJ)
 	$(CXX) $(CPP_PERF_FLAGS) -o $@ $^ $(ALLFLAGS)
 	mv *.o $(OBJ)
 
+# RTSP 계정 확인 명령. gstApp 과 같은 aes.cpp 로 비밀번호 파일을 읽는다. GStreamer 는 헤더만 쓴다.
+$(OUTPUT)/rtspAccount : rtspAccount.cpp aes.cpp aes.h parser.h util.h | $(OUTPUT)
+	$(CXX) $(CXXFLAGS) -o $@ rtspAccount.cpp aes.cpp $(shell pkg-config --libs json-c)
+
+$(OUTPUT)/writeRtspPasswd : test/writeRtspPasswd.cpp aes.cpp aes.h util.h | $(OUTPUT)
+	$(CXX) $(CXXFLAGS) -o $@ test/writeRtspPasswd.cpp aes.cpp
+
 $(OUTPUT)/rtspFrameSyncClient : test/rtspFrameSyncClient.cpp test/rtspValidation.cpp test/rtspValidation.h rtspFrameId.h | $(OUTPUT)
 	$(CXX) $(CPP_PERF_FLAGS) -o $@ test/rtspFrameSyncClient.cpp test/rtspValidation.cpp $(ALLFLAGS)
 
