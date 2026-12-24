@@ -71,6 +71,14 @@ head -c 16 /dev/zero >"$T/damaged"
 run "$T/damaged" "$T/runtime.json"
 check "damaged file" "2 " "$rc $out"
 
+# 읽기 버퍼(1024바이트)보다 짧은 파일과 같은 오류로 끝나야 하고, 강제 종료되면 안 된다.
+for size in 1023 1024 4096; do
+    head -c "$size" /dev/zero | tr '\0' A >"$T/large"
+    run "$T/large" "$T/runtime.json"
+    check "damaged file of $size bytes" \
+        "2 rtspAccount: $T/large does not hold a readable password|" "$rc $out$err"
+done
+
 run --help
 check "options are refused" "64 " "$rc $out"
 

@@ -7,7 +7,8 @@ python3 - <<'PY'
 import re
 from pathlib import Path
 
-# RTSP 비밀번호 변수(passwd 가 들어간 이름)를 쓰는 줄은 아래 목록에 있는 것만 허용한다.
+# RTSP 비밀번호 변수(passwd 가 들어간 이름)와, 그 값으로 만든 인증 문자열 basic 을 쓰는 줄은
+# 아래 목록에 있는 것만 허용한다. basic 은 아이디:비밀번호를 base64 로 바꾼 값이라 되돌릴 수 있다.
 # 로그 함수 이름을 찾아 막으면 새 출력 함수나 중간 문자열을 거친 출력을 놓친다.
 # 새 줄이 정말 필요하면 비밀번호가 로그·출력으로 나가지 않는지 확인하고 목록에 더한다.
 ALLOWED = {
@@ -23,6 +24,8 @@ ALLOWED = {
     },
     'rtspServerBin.cpp': {
         'gchar *basic = gst_rtsp_auth_make_basic(cmdArg.rtsp_id, cmdArg.rtsp_passwd);',
+        'gst_rtsp_auth_add_basic(auth, basic, token);',
+        'g_free(basic);',
     },
     'util.h': {
         'const gchar *rtsp_passwd;',
@@ -50,7 +53,7 @@ def violations(name, source):
     found, seen = [], set()
     for number, line in enumerate(code.splitlines(), 1):
         line = ' '.join(line.split())
-        if not re.search(r'\b\w*passwd\w*\b', line):
+        if not re.search(r'\b(\w*passwd\w*|basic)\b', line):
             continue
         if line in allowed:
             seen.add(line)
@@ -62,6 +65,7 @@ def violations(name, source):
 # 검사기가 실제로 잡는지 먼저 확인한다.
 for sample in (
     '__LOG(LOG_NOTICE, "pw %s", arg.rtsp_passwd);',
+    '__LOG(LOG_NOTICE, "auth %s", basic);',
     'g_print("%s", passwd);',
     'url = g_strdup_printf("rtsp://%s:%s@", cmdArg.rtsp_id,\n    cmdArg.rtsp_passwd);',
 ):
