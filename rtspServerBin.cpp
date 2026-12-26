@@ -1574,6 +1574,10 @@ static void media_prepared_cb(GstRTSPMedia *media) {
     // gst_rtsp_media_get_element(media); g_signal_connect(rtpbin,
     // "on-ssrc-active", (GCallback)on_ssrc_active, media);
     // gst_object_unref(rtpbin);
+
+    /* 받은 세션은 참조가 하나 늘어난 것이라 돌려줘야 한다 (#191) */
+    if (session)
+      g_object_unref(session);
   }
 }
 
