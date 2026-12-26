@@ -1797,6 +1797,16 @@ static void eos_callback(GstAppSink *appsink, gpointer user_data) {
   is_interrupted = TRUE;
 }
 
+/* PLAYING 으로 가는 중인 appsrc 는 시계를 받았어도 base_time 은 아직 0 일 수 있다. 그때 넣으면
+ * do-timestamp 가 장비가 켜져 있던 시간을 PTS 로 찍고, RTP sink 가 그 시각까지 기다려 채널이
+ * 멈춘다(#192). bin 은 base_time 을 넣은 다음에 상태를 바꾸므로 PLAYING 이면 안전하다. */
+static gboolean rtsp_appsrc_is_playing(GstElement *appsrc) {
+  GST_OBJECT_LOCK(appsrc);
+  gboolean playing = GST_STATE(appsrc) == GST_STATE_PLAYING;
+  GST_OBJECT_UNLOCK(appsrc);
+  return playing;
+}
+
 static GstFlowReturn new_sample_handler(GstElement *sink, gpointer userData) {
   GstSample *sample;
   GstBuffer *buffer;
@@ -1852,16 +1862,27 @@ static GstFlowReturn new_sample_handler(GstElement *sink, gpointer userData) {
   gboolean drop_full = FALSE;
   gboolean drop_key_wait = FALSE;
   gboolean has_appsrc = info->appsrc != NULL;
-  if (g_atomic_int_get(&info->appsrc_full)) {
+  gboolean is_key =
+      buffer && !GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_DELTA_UNIT);
+  if (has_appsrc && !rtsp_appsrc_is_playing(info->appsrc)) {
+    /* PLAYING 전에는 넣지 않는다(#192). 추적에서는 no_appsrc 로 센다. 버린 것이 매체를
+     * 열며 요청한 키프레임이면 요청 간격 제한을 풀어, PLAYING 뒤에 바로 다시 요청하게 한다 */
+    has_appsrc = FALSE;
+    info->wait_keyframe = TRUE;
+    if (is_key)
+      info->last_kick_us = 0;
+    drop = TRUE;
+  } else if (g_atomic_int_get(&info->appsrc_full)) {
     info->wait_keyframe = TRUE;
     drop = TRUE;
     drop_full = TRUE;
   } else if (info->wait_keyframe) {
-    if (buffer && !GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_DELTA_UNIT))
+    if (is_key)
       info->wait_keyframe = FALSE;
     else {
       drop = TRUE;
-      want_key = TRUE;
+      /* 매체를 닫는 중에 켜진 대기가 다음 접속의 요청 간격을 쓰지 않게 한다 */
+      want_key = has_appsrc;
       drop_key_wait = TRUE;
     }
   }
